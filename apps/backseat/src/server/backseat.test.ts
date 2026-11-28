@@ -363,4 +363,93 @@ describe("apps/backseat integration", () => {
     expect(vetoData.room.activeRound.roundNumber).toBe(2);
     expect(vetoData.room.recentDispatches.length).toBe(0);
   });
+
+  it("streams scrubbed SSE room_snapshot without canary leaks and honors 5s veto window", async () => {
+    const ctx = createBackseatApp({
+      dbPath: ":memory:",
+      allowDemo: true,
+      disableTimer: true,
+    });
+    handles.push(ctx);
+
+    const hostCookie = await signInDemoHost(ctx);
+    const sbList = (await (
+      await ctx.app.request("http://localhost:3001/api/sandboxes", {
+        headers: { Cookie: hostCookie },
+      })
+    ).json()) as { sandboxes: Array<{ id: string }> };
+    const sandboxId = sbList.sandboxes[0]!.id;
+
+    const createRes = await ctx.app.request("http://localhost:3001/api/host/rooms", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Origin: "http://localhost:3001",
+        Cookie: hostCookie,
+      },
+      body: JSON.stringify({
+        sandboxId,
+        title: "SSE Canary & Veto Test",
+        moderationMode: "veto_5s",
+        roundDurationSec: 5,
+      }),
+    });
+    expect(createRes.status).toBe(201);
+    const { room } = (await createRes.json()) as { room: { slug: string } };
+
+    // Connect SSE spectator stream and read initial snapshot chunk
+    const controller = new AbortController();
+    const sseRes = await ctx.app.request(`http://localhost:3001/api/rooms/${room.slug}/stream`, {
+      signal: controller.signal,
+    });
+    expect(sseRes.status).toBe(200);
+    expect(sseRes.headers.get("content-type")).toContain("text/event-stream");
+
+    const reader = sseRes.body!.getReader();
+    const decoder = new TextDecoder();
+    let sseText = "";
+    for (let i = 0; i < 4 && !sseText.includes("event: room_snapshot"); i++) {
+      const chunk = await reader.read();
+      if (chunk.done) break;
+      sseText += decoder.decode(chunk.value);
+    }
+    controller.abort();
+    await reader.cancel().catch(() => {});
+
+    expect(sseText).toContain("event: room_snapshot");
+    assertNoCanaryLeak(sseText, "GET /api/rooms/:slug/stream");
+    expect(sseText).not.toContain(sandboxId);
+
+    // Pitch a suggestion, expire round closes_at, tick -> enters veto_window
+    await ctx.app.request(`http://localhost:3001/api/rooms/${room.slug}/suggestions`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Voter-Token": "v-sse-1" },
+      body: JSON.stringify({ handle: "alice", text: "Add dark mode toggle" }),
+    });
+    ctx.db.prepare(`UPDATE bs_round SET closes_at = ?`).run(Date.now() - 1000);
+    await ctx.tickRoundsNow();
+
+    const midRoom = (await (
+      await ctx.app.request(`http://localhost:3001/api/rooms/${room.slug}`)
+    ).json()) as { room: { activeRound: { status: string; vetoUntil: number | null } } };
+    expect(midRoom.room.activeRound.status).toBe("veto_window");
+    expect(midRoom.room.activeRound.vetoUntil).not.toBeNull();
+
+    // Expire veto_until and tick -> auto-dispatches winning steer and advances to Round #2
+    ctx.db.prepare(`UPDATE bs_round SET veto_until = ?`).run(Date.now() - 1000);
+    await ctx.tickRoundsNow();
+
+    const afterRoom = (await (
+      await ctx.app.request(`http://localhost:3001/api/rooms/${room.slug}`)
+    ).json()) as {
+      room: {
+        activeRound: { roundNumber: number; status: string };
+        recentDispatches: Array<{ promptText: string; ok: boolean }>;
+      };
+    };
+    expect(afterRoom.room.activeRound.roundNumber).toBe(2);
+    expect(afterRoom.room.activeRound.status).toBe("open");
+    expect(afterRoom.room.recentDispatches[0]!.promptText).toBe("Add dark mode toggle");
+    expect(afterRoom.room.recentDispatches[0]!.ok).toBe(true);
+  });
 });
