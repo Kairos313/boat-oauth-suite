@@ -243,13 +243,22 @@ export class MultiverseStore {
     return stale.length;
   }
 
-  /** Forked sandboxes past their TTL that nobody crowned and nobody deleted. */
+  /** True if any Multiverse run uses this sandbox as its base (must never be deleted or stopped as a fork). */
+  isBaseSandboxForAnyRun(sandboxId: string): boolean {
+    const row = this.#db
+      .prepare("SELECT 1 AS hit FROM mv_run WHERE base_sandbox_id = ? LIMIT 1")
+      .get(sandboxId) as { hit: number } | undefined;
+    return row !== undefined;
+  }
+
+  /** Forked sandboxes past their TTL that nobody crowned, nobody stopped, and no run uses as a base. */
   listExpiredForkSlots(now: number): Array<SlotRow & { run: RunRow }> {
     const slots = this.#db
       .prepare(
         `SELECT s.* FROM mv_slot s
          WHERE s.forked_sandbox_id IS NOT NULL AND s.reaped = 0 AND s.is_winner = 0
            AND s.expires_at IS NOT NULL AND s.expires_at <= ?
+           AND s.forked_sandbox_id NOT IN (SELECT base_sandbox_id FROM mv_run)
          ORDER BY s.run_id, s.idx`
       )
       .all(now) as unknown as SlotRow[];

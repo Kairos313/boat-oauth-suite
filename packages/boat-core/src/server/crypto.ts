@@ -51,6 +51,11 @@ export function deriveEncryptionKey(envHex?: string, fallbackSalt = "boat-dev-ke
   if (envHex && /^[0-9a-fA-F]{64}$/.test(envHex.trim())) {
     return Buffer.from(envHex.trim(), "hex");
   }
+  if (process.env.NODE_ENV === "production" && process.env.BOAT_ALLOW_DEV_ENC_KEY !== "1") {
+    throw new Error(
+      "BOAT_TOKEN_ENC_KEY must be set to a 64-character hex string in production (generate with: openssl rand -hex 32)"
+    );
+  }
   return crypto.createHash("sha256").update(`dev-only-key:${fallbackSalt}`, "utf8").digest();
 }
 

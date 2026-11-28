@@ -72,22 +72,23 @@ boat app create \
 boat app create \
   --name "Multiverse" \
   --redirect-uri "http://localhost:3003/auth/boat/callback" \
-  --scopes "account.read,sandbox.read,sandbox.fork,sandbox.delete-own,agent.prompt,desktop,snapshot.read"
+  --scopes "account.read,sandbox.read,sandbox.fork,sandbox.stop,sandbox.delete-own,agent.prompt,desktop,snapshot.read"
 ```
 
-Copy the resulting client IDs (and optional client secrets) into `.env` (see `.env.example`), then click **"Sign in with Boat"** in each app!
+Copy the resulting client IDs (and optional client secrets) into `.env` (see `.env.example`; each server loads `.env` automatically on startup), then click **"Sign in with Boat"** in each app!
 
 ---
 
 ## Verification & Production Build
 
 ```bash
-# Typecheck, test, and build all packages & apps
+# Typecheck, test, build, and run live production smoke tests for all 3 apps
 pnpm typecheck
 pnpm test
 pnpm build
+node scripts/smoke-all.mjs
 
-# Run production single-port servers (serves Vite dist/ directly from Hono)
+# Run production single-port servers (requires a 64-hex BOAT_TOKEN_ENC_KEY in .env or env)
 PORT=3001 pnpm --filter @suite/backseat start
 PORT=3002 pnpm --filter @suite/rewind start
 PORT=3003 pnpm --filter @suite/multiverse start

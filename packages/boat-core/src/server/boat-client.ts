@@ -140,7 +140,7 @@ export class BoatClient {
         Accept: init.acceptNdjson ? "application/x-ndjson, application/json" : "application/json",
         ...init.headers,
       };
-      if (includeOrg && this.#orgId && this.#orgId !== "personal") {
+      if (includeOrg && this.#orgId) {
         headers["X-Boat-Org"] = this.#orgId;
       }
       if (init.idempotencyKey) {
@@ -152,11 +152,17 @@ export class BoatClient {
         serializedBody = JSON.stringify(init.body);
       }
 
+      const fetchSignal = init.acceptNdjson
+        ? init.signal
+        : init.signal
+          ? AbortSignal.any([init.signal, AbortSignal.timeout(30_000)])
+          : AbortSignal.timeout(30_000);
+
       const res = await fetcher(url, {
         method,
         headers,
         body: serializedBody,
-        signal: init.signal,
+        signal: fetchSignal,
       });
 
       const rlPolicy = res.headers.get("RateLimit-Policy") ?? undefined;
@@ -229,7 +235,11 @@ export class BoatClient {
       user: {
         id: String(rawUser.id ?? rawUser.userId ?? "user_unknown"),
         email: (rawUser.email as string | null) ?? null,
-        name: (rawUser.name as string | null) ?? (rawUser.displayName as string | null) ?? null,
+        name:
+          (rawUser.displayName as string | null) ??
+          (rawUser.name as string | null) ??
+          (rawUser.login as string | null) ??
+          null,
         plan: (rawUser.plan as string | null) ?? null,
       },
     };
@@ -241,8 +251,8 @@ export class BoatClient {
     return list.map((o) => ({
       id: String(o.id ?? "personal"),
       name: String(o.name ?? "Personal"),
-      isPersonal: Boolean(o.isPersonal ?? o.id === "personal"),
-      isDefault: Boolean(o.isDefault ?? o.active),
+      isPersonal: Boolean(o.isPersonal ?? (o.type === "personal" || o.id === "personal")),
+      isDefault: Boolean(o.active ?? o.isDefault),
       role: typeof o.role === "string" ? o.role : undefined,
     }));
   }
@@ -379,9 +389,9 @@ export class BoatClient {
     conversationId?: string
   ): Promise<{ ok: true; conversationId?: string }> {
     this.#assertSandboxId(sandboxId);
-    return this.#requestJson(`/sandboxes/${sandboxId}/interrupt`, {
+    const qs = conversationId ? `?conversation=${encodeURIComponent(conversationId)}` : "";
+    return this.#requestJson(`/sandboxes/${sandboxId}/interrupt${qs}`, {
       method: "POST",
-      body: conversationId ? { conversationId } : {},
     });
   }
 
@@ -562,10 +572,21 @@ export class BoatClient {
 
   async listSandboxSnapshots(sandboxId: string): Promise<{ snapshots: BoatSnapshotSummary[] }> {
     this.#assertSandboxId(sandboxId);
-    const data = await this.#requestJson<{ snapshots?: BoatSnapshotSummary[] }>(
-      `/sandboxes/${sandboxId}/snapshots?limit=200&sort=asc`
-    );
-    return { snapshots: data.snapshots ?? [] };
+    const all: BoatSnapshotSummary[] = [];
+    let cursor: string | null = null;
+    for (let page = 0; page < 10; page++) {
+      const qs = new URLSearchParams({ limit: "200", sort: "asc" });
+      if (cursor) qs.set("cursor", cursor);
+      const data = await this.#requestJson<{
+        snapshots?: BoatSnapshotSummary[];
+        pageInfo?: { nextCursor?: string | null; hasMore?: boolean };
+      }>(`/sandboxes/${sandboxId}/snapshots?${qs.toString()}`);
+      all.push(...(data.snapshots ?? []));
+      const next = data.pageInfo?.nextCursor ?? null;
+      if (!data.pageInfo?.hasMore || !next) break;
+      cursor = next;
+    }
+    return { snapshots: all };
   }
 
   async getSnapshotTree(snapshotId: string): Promise<BoatSnapshotTreeResponse> {

@@ -89,6 +89,7 @@ interface RunRuntime {
   /** slotId -> eventId -> event */
   events: Map<string, Map<string, CachedEvent>>;
   etags: Map<string, string | null>;
+  multiPageSlots: Set<string>;
   hubUnsubs: Map<string, () => void>;
   /** Sandboxes Boat no longer knows; nothing more to read from them. */
   gone: Set<string>;
@@ -177,6 +178,7 @@ export class RunEngine {
         listeners: new Set(),
         events: new Map(),
         etags: new Map(),
+        multiPageSlots: new Set(),
         hubUnsubs: new Map(),
         gone: new Set(),
         refreshing: null,
@@ -435,16 +437,24 @@ export class RunEngine {
     const collected: BoatEvent[] = [];
     try {
       let cursor: string | null = null;
+      const usePageZeroEtag = !rt.multiPageSlots.has(slot.id);
       for (let page = 0; page < MAX_EVENT_PAGES; page++) {
         const res = await client.listEvents(sandboxId, {
           sort: "asc",
           limit: 200,
           conversation: slot.conversation_id ?? undefined,
           cursor,
-          etag: page === 0 ? (rt.etags.get(slot.id) ?? null) : null,
+          etag: page === 0 && usePageZeroEtag ? (rt.etags.get(slot.id) ?? null) : null,
         });
         if (res.notModified) return;
-        if (page === 0) rt.etags.set(slot.id, res.etag);
+        if (page === 0) {
+          if (res.pageInfo?.hasMore) {
+            rt.multiPageSlots.add(slot.id);
+            rt.etags.delete(slot.id);
+          } else {
+            rt.etags.set(slot.id, res.etag);
+          }
+        }
         collected.push(...res.events);
         if (!res.pageInfo?.hasMore || !res.pageInfo.nextCursor) break;
         cursor = res.pageInfo.nextCursor;
@@ -512,9 +522,12 @@ export class RunEngine {
         const req = buildForkRequest(run.id, slot.idx, slot.provider, forkTtlSeconds);
         const res = await this.#withRetry(
           () => client.forkSandbox(run.base_sandbox_id, req.body, req.idempotencyKey),
-          // The idempotency key makes a repeat safe even if the first try did land.
-          (err) => !(err instanceof BoatApiError) || [429, 502, 503, 504].includes(err.status),
-          3
+          // The idempotency key makes a repeat safe even if the first try did land (including 409 idempotency_in_progress).
+          (err) =>
+            !(err instanceof BoatApiError) ||
+            [429, 502, 503, 504].includes(err.status) ||
+            (err.status === 409 && err.code === "idempotency_in_progress"),
+          4
         );
         const forkedId = res.id ?? res.sandbox?.id;
         if (
@@ -642,7 +655,7 @@ export class RunEngine {
 
   /**
    * Deletes forked sandboxes and records the outcome on their slots.
-   * The run's base sandbox is refused here no matter who asks.
+   * Any sandbox used as ANY run's base sandbox is refused here no matter who asks.
    */
   async deleteForks(
     run: RunRow,
@@ -658,7 +671,11 @@ export class RunEngine {
       const { sandboxId, slotId } = target;
       if (seen.has(sandboxId)) continue;
       seen.add(sandboxId);
-      if (sandboxId === run.base_sandbox_id || !isValidSandboxId(sandboxId)) {
+      if (
+        sandboxId === run.base_sandbox_id ||
+        this.#store.isBaseSandboxForAnyRun(sandboxId) ||
+        !isValidSandboxId(sandboxId)
+      ) {
         report.skippedIds.push(sandboxId);
         continue;
       }
@@ -676,6 +693,78 @@ export class RunEngine {
           await client.deleteSandbox(sandboxId);
         } catch (err) {
           // Already gone counts as cleaned up.
+          if (!(err instanceof BoatApiError && err.status === 404)) {
+            failure = { slotId, sandboxId, code: errorCode(err), message: describeError(err) };
+          }
+        }
+      }
+
+      const now = this.#settings.now();
+      if (failure) {
+        report.failedIds.push(sandboxId);
+        report.failures.push(failure);
+        if (slotId) this.#store.updateSlot(slotId, { reap_error: failure.message });
+      } else {
+        report.reapedIds.push(sandboxId);
+        if (slotId) {
+          const slot = this.#store.getSlot(run.id, slotId);
+          const unfinished =
+            slot && (slot.status === "running" || slot.status === "forking" || slot.status === "pending");
+          this.#store.updateSlot(slotId, {
+            reaped: 1,
+            reaped_at: now,
+            reap_error: null,
+            ...(unfinished ? { status: "interrupted" as const, finished_at: now } : {}),
+          });
+        }
+      }
+      if (slotId) this.publishSlot(run.id, slotId);
+    }
+
+    this.syncHubSubscriptions(run.id);
+    this.publishRun(run.id);
+    return report;
+  }
+
+  /**
+   * Stops expired uncrowned forks non-destructively so billing halts without permanently
+   * destroying files that a user may still want to inspect. Never touches any run's base sandbox.
+   */
+  async stopForks(
+    run: RunRow,
+    targets: Array<{ slotId: string | null; sandboxId: string }>
+  ): Promise<ReapReport> {
+    const report: ReapReport = { reapedIds: [], failedIds: [], failures: [], skippedIds: [] };
+    const scopes = this.#grantedScopes(run.connection_id);
+    const canStop = scopes.includes("sandbox.stop");
+    const client = this.#getClient(run.connection_id, run.org_id);
+    const seen = new Set<string>();
+
+    for (const target of targets) {
+      const { sandboxId, slotId } = target;
+      if (seen.has(sandboxId)) continue;
+      seen.add(sandboxId);
+      if (
+        sandboxId === run.base_sandbox_id ||
+        this.#store.isBaseSandboxForAnyRun(sandboxId) ||
+        !isValidSandboxId(sandboxId)
+      ) {
+        report.skippedIds.push(sandboxId);
+        continue;
+      }
+
+      let failure: ReapFailure | null = null;
+      if (!canStop) {
+        failure = {
+          slotId,
+          sandboxId,
+          code: "scope_missing",
+          message: "Stopping expired forks needs the sandbox.stop permission, which was not granted",
+        };
+      } else {
+        try {
+          await client.stopSandbox(sandboxId);
+        } catch (err) {
           if (!(err instanceof BoatApiError && err.status === 404)) {
             failure = { slotId, sandboxId, code: errorCode(err), message: describeError(err) };
           }
@@ -728,7 +817,13 @@ export class RunEngine {
     for (const sb of found) {
       // Check the labels here too, in case the list filter was ignored upstream.
       if (sb.labels?.["mv-run"] !== run.id || sb.labels?.app !== "multiverse") continue;
-      if (sb.id === run.base_sandbox_id || known.has(sb.id)) continue;
+      if (
+        sb.id === run.base_sandbox_id ||
+        this.#store.isBaseSandboxForAnyRun(sb.id) ||
+        known.has(sb.id)
+      ) {
+        continue;
+      }
       const slot = slots.find((s) => String(s.idx) === sb.labels?.["mv-slot"] && !s.forked_sandbox_id);
       if (slot) {
         this.#store.updateSlot(slot.id, { forked_sandbox_id: sb.id, sandbox_id: slot.sandbox_id ?? sb.id });
@@ -741,7 +836,7 @@ export class RunEngine {
     return strays;
   }
 
-  /** Deletes forks whose TTL has passed and that were neither crowned nor cleaned up. */
+  /** Stops forks whose TTL has passed and that were neither crowned nor cleaned up. */
   async reapOrphans(): Promise<OrphanReapReport> {
     const expired = this.#store.listExpiredForkSlots(this.#settings.now());
     const out: OrphanReapReport = {
@@ -764,7 +859,7 @@ export class RunEngine {
         continue;
       }
       try {
-        const report = await this.deleteForks(
+        const report = await this.stopForks(
           run,
           slots.map((s) => ({ slotId: s.id, sandboxId: s.forked_sandbox_id! }))
         );

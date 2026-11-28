@@ -200,6 +200,7 @@ describe("Multiverse identity and access", () => {
       "account.read",
       "sandbox.read",
       "sandbox.fork",
+      "sandbox.stop",
       "sandbox.delete-own",
       "agent.prompt",
       "desktop",
@@ -805,7 +806,7 @@ describe("Reap All safety", () => {
     expect(await exists(client, BASE)).toBe(true);
   });
 
-  it("the orphan reaper deletes expired, uncrowned forks and keeps winners and the base", async () => {
+  it("the orphan reaper stops expired, uncrowned forks and keeps winners and any run's base", async () => {
     const ctx = makeApp();
     const { cookie, client } = await signIn(ctx);
     const abandoned = await forkRun(ctx, cookie);
@@ -816,6 +817,10 @@ describe("Reap All safety", () => {
     });
     const fresh = await forkRun(ctx, cookie, { harnesses: THREE.slice(0, 2) });
 
+    // Launch another run using abandoned.slots[2]'s fork as its base -> must NEVER be reaped!
+    const protectedForkId = abandoned.slots[2]!.forkedSandboxId!;
+    await launch(ctx, cookie, { mode: "conversations", baseSandboxId: protectedForkId });
+
     // Nothing has expired yet.
     expect((await ctx.reapOrphans()).checkedSlots).toBe(0);
 
@@ -824,15 +829,23 @@ describe("Reap All safety", () => {
       .run(Date.now() - 1000, abandoned.id, crowned.id);
     const report = await ctx.reapOrphans();
     expect(report.reapedIds.sort()).toEqual(
-      [...abandoned.slots.map((s) => s.forkedSandboxId!), crowned.slots[1]!.forkedSandboxId!].sort()
+      [
+        abandoned.slots[0]!.forkedSandboxId!,
+        abandoned.slots[1]!.forkedSandboxId!,
+        crowned.slots[1]!.forkedSandboxId!,
+      ].sort()
     );
     expect(report.failedIds).toEqual([]);
+
+    // Stopped (archived) rather than permanently deleted, while protected cross-run base stays running!
+    const stoppedSb = await client.getSandbox(abandoned.slots[0]!.forkedSandboxId!);
+    expect(stoppedSb.state).toBe("archived");
+    const protectedSb = await client.getSandbox(protectedForkId);
+    expect(protectedSb.state).not.toBe("archived");
 
     expect(await exists(client, crowned.slots[0]!.forkedSandboxId!)).toBe(true);
     expect(await exists(client, fresh.slots[0]!.forkedSandboxId!)).toBe(true);
     expect(await exists(client, BASE)).toBe(true);
-    const got = await call<{ run: RunView }>(ctx, cookie, "GET", `/api/multiverse/runs/${abandoned.id}`);
-    expect(got.json.run.status).toBe("reaped");
 
     // A connection that needs a new sign-in is left for later.
     ctx.db.prepare("UPDATE mv_slot SET expires_at = ? WHERE run_id = ?").run(Date.now() - 1000, fresh.id);

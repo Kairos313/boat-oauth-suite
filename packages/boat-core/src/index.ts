@@ -532,6 +532,7 @@ export interface BoatSnapshotSummary {
 
 export interface BoatSavedSnapshot {
   name: string;
+  sourceSandboxId?: string;
   sandboxId?: string;
   snapshotId?: string | null;
   status: "saving" | "ready" | "failed" | string;
@@ -639,6 +640,13 @@ const SECRET_PATTERNS: RegExp[] = [
   /\bboat_[A-Za-z0-9._-]{6,}/g,
   /\bbox_[A-Za-z0-9._-]{6,}/g,
   /\bbsh_[A-Za-z0-9._-]{6,}/g,
+  /\bsk-(?:proj-|ant-[a-z0-9]+-)?[A-Za-z0-9_-]{16,}/g,
+  /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}/g,
+  /\bgithub_pat_[A-Za-z0-9_]{20,}/g,
+  /\bAKIA[0-9A-Z]{16}\b/g,
+  /\bAIza[0-9A-Za-z_-]{30,}/g,
+  /\bxox[baprs]-[A-Za-z0-9-]{16,}/g,
+  /\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis):\/\/[^\s"'<>]+/gi,
   /([#?&]token=)[^&\s"'<>]+/gi,
   /([?&]_token=)[^&\s"'<>]+/gi,
   /(Bearer\s+)[A-Za-z0-9._~+/-]+=*/gi,

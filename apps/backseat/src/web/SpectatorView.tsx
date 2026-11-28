@@ -90,6 +90,7 @@ export function SpectatorView({
             myVoteSuggestionId: msg.room.myVoteSuggestionId ?? prev?.myVoteSuggestionId ?? null,
           }));
           setEvents(msg.events);
+          if (msg.room.status === "ended") es.close();
         } else if (msg.type === "room_updated") {
           setRoom((prev) => ({
             ...msg.room,
@@ -98,6 +99,7 @@ export function SpectatorView({
                 ? prev.myVoteSuggestionId
                 : null,
           }));
+          if (msg.room.status === "ended") es.close();
         } else if (msg.type === "agent_event") {
           setEvents((prev) => {
             const idx = prev.findIndex((e) => e.id === msg.event.id);
@@ -279,7 +281,7 @@ export function SpectatorView({
               <iframe
                 src={room.publicPreviewUrl}
                 title="Live Hosted App Preview"
-                sandbox="allow-scripts allow-same-origin allow-forms"
+                sandbox="allow-scripts allow-forms"
                 className="w-full h-64 bg-white border-0"
               />
             </div>

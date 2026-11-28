@@ -310,8 +310,9 @@ export function createRewindApp(overrides: RewindAppOverrides = {}): RewindAppCo
     dbPath: process.env.REWIND_DB_PATH ?? ".data/rewind.sqlite",
     migrationsNamespace: "rewind",
     migrations: REWIND_MIGRATIONS,
-    clientId: process.env.REWIND_BOAT_CLIENT_ID ?? process.env.BOAT_CLIENT_ID,
-    clientSecret: process.env.REWIND_BOAT_CLIENT_SECRET ?? process.env.BOAT_CLIENT_SECRET,
+    clientId: process.env.REWIND_BOAT_CLIENT_ID ?? process.env.REWIND_CLIENT_ID ?? process.env.BOAT_CLIENT_ID,
+    clientSecret:
+      process.env.REWIND_BOAT_CLIENT_SECRET ?? process.env.REWIND_CLIENT_SECRET ?? process.env.BOAT_CLIENT_SECRET,
     redirectUri: process.env.REWIND_REDIRECT_URI ?? "http://localhost:3002/auth/boat/callback",
     ...coreOverrides,
   });
@@ -614,7 +615,9 @@ export function createRewindApp(overrides: RewindAppOverrides = {}): RewindAppCo
 
     // Saved checkpoints: Rewind's own rows merged with what Boat reports for this sandbox.
     const upstream = new Map(
-      (savedList?.snapshots ?? []).filter((s) => s.sandboxId === sandboxId).map((s) => [s.name, s])
+      (savedList?.snapshots ?? [])
+        .filter((s) => (s.sourceSandboxId ?? s.sandboxId) === sandboxId)
+        .map((s) => [s.name, s])
     );
     const checkpoints: CheckpointInfo[] = [];
     for (const row of store.listCheckpoints(connectionId, sandboxId)) {
@@ -900,7 +903,8 @@ export function createRewindApp(overrides: RewindAppOverrides = {}): RewindAppCo
     } else {
       snapshot = (await auth.client.getSavedSnapshot(name)).snapshot;
     }
-    if (snapshot?.sandboxId && snapshot.sandboxId !== sandboxId) {
+    const snapshotOwner = snapshot?.sourceSandboxId ?? snapshot?.sandboxId;
+    if (snapshotOwner && snapshotOwner !== sandboxId) {
       throw httpError(404, "checkpoint_not_found", "Checkpoint not found for this sandbox");
     }
 
@@ -1017,7 +1021,8 @@ export function createRewindApp(overrides: RewindAppOverrides = {}): RewindAppCo
     const parent = await auth.client.getSandbox(parentSandboxId);
     if (savedName) {
       const { snapshot } = await auth.client.getSavedSnapshot(savedName);
-      if (snapshot.sandboxId && snapshot.sandboxId !== parentSandboxId) {
+      const snapshotOwner = snapshot.sourceSandboxId ?? snapshot.sandboxId;
+      if (snapshotOwner && snapshotOwner !== parentSandboxId) {
         throw httpError(409, "checkpoint_parent_mismatch", "That checkpoint was not saved from this sandbox");
       }
       if (normalizeStatus(snapshot.status) !== "ready") {
@@ -1053,7 +1058,11 @@ export function createRewindApp(overrides: RewindAppOverrides = {}): RewindAppCo
       : (
           await auth.client.forkSandbox(
             parentSandboxId,
-            { labels: { app: REWIND_APP_SLUG, "rw-parent": parentSandboxId } },
+            {
+              type: "small",
+              ttlSeconds: FORK_TTL_SECONDS,
+              labels: { app: REWIND_APP_SLUG, "rw-parent": parentSandboxId },
+            },
             idempotencyKey
           )
         ).sandbox;
@@ -1113,7 +1122,11 @@ export function createRewindApp(overrides: RewindAppOverrides = {}): RewindAppCo
       throw err;
     }
 
-    if (!row && sandbox.labels?.app !== REWIND_APP_SLUG) {
+    const hasRewindBranchLabels =
+      sandbox.labels?.app === REWIND_APP_SLUG &&
+      typeof sandbox.labels?.["rw-parent"] === "string" &&
+      isValidSandboxId(sandbox.labels["rw-parent"]);
+    if (!row && !hasRewindBranchLabels) {
       throw httpError(
         403,
         "not_rewind_branch",

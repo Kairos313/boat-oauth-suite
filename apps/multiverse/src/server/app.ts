@@ -46,6 +46,7 @@ export const MULTIVERSE_SCOPES: BoatScope[] = [
   "account.read",
   "sandbox.read",
   "sandbox.fork",
+  "sandbox.stop",
   "sandbox.delete-own",
   "agent.prompt",
   "desktop",
@@ -226,8 +227,9 @@ export function createMultiverseApp(overrides: MultiverseAppOverrides = {}): Mul
     dbPath: process.env.MULTIVERSE_DB_PATH ?? ".data/multiverse.sqlite",
     migrationsNamespace: "multiverse",
     migrations: MULTIVERSE_MIGRATIONS,
-    clientId: process.env.MULTIVERSE_BOAT_CLIENT_ID || undefined,
-    clientSecret: process.env.MULTIVERSE_BOAT_CLIENT_SECRET || undefined,
+    clientId: process.env.MULTIVERSE_BOAT_CLIENT_ID || process.env.MULTIVERSE_CLIENT_ID || undefined,
+    clientSecret:
+      process.env.MULTIVERSE_BOAT_CLIENT_SECRET || process.env.MULTIVERSE_CLIENT_SECRET || undefined,
     redirectUri: process.env.MULTIVERSE_REDIRECT_URI ?? "http://localhost:3003/auth/boat/callback",
     ...boatOverrides,
   });

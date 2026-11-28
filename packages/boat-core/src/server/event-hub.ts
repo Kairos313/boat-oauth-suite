@@ -172,21 +172,31 @@ export class SandboxEventHub {
     const client = this.#createClient(ch.connectionId, ch.orgId);
 
     try {
+      let lastCursor: string | null = null;
       while (ch.running && ch.pumpGen === myGen && ch.subscribers.size > 0) {
-        // Initial/incremental ETag poll for full history consistency
+        // Initial/incremental ETag + cursor pagination for complete history consistency
         try {
-          const page = await client.listEvents(ch.sandboxId, {
-            sort: "asc",
-            limit: 200,
-            etag: ch.etag,
-          });
-          if (ch.pumpGen !== myGen) break;
-          if (!page.notModified) {
-            ch.etag = page.etag;
+          let cursor: string | null = lastCursor;
+          let pages = 0;
+          do {
+            const page = await client.listEvents(ch.sandboxId, {
+              sort: "asc",
+              limit: 200,
+              cursor,
+              etag: cursor ? null : ch.etag,
+            });
+            if (ch.pumpGen !== myGen) break;
+            if (page.notModified) break;
+            if (!cursor) ch.etag = page.etag;
             for (const ev of page.events) {
               this.#upsertEvent(ch, ev);
             }
-          }
+            const next = page.pageInfo?.nextCursor ?? null;
+            if (next) lastCursor = next;
+            if (!page.pageInfo?.hasMore || !next) break;
+            cursor = next;
+            pages += 1;
+          } while (pages < 10 && ch.running && ch.pumpGen === myGen && ch.subscribers.size > 0);
         } catch {
           // Fall through to stream/retry backoff
         }
@@ -204,9 +214,15 @@ export class SandboxEventHub {
 
         try {
           resetWatchdog();
-          for await (const frame of client.streamEvents(ch.sandboxId, { signal: ac.signal })) {
+          for await (const frame of client.streamEvents(ch.sandboxId, {
+            cursor: lastCursor,
+            signal: ac.signal,
+          })) {
             resetWatchdog();
             if (!ch.running || ch.pumpGen !== myGen || ch.subscribers.size === 0) break;
+            if (typeof frame.cursor === "string" && frame.cursor) {
+              lastCursor = frame.cursor;
+            }
             if (frame.type === "event" && frame.event) {
               this.#upsertEvent(ch, frame.event);
             } else if (frame.type === "reconnect") {

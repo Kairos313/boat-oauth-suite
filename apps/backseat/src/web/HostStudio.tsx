@@ -73,7 +73,7 @@ export function HostStudio({
   const [title, setTitle] = useState(DEMO_PRESETS[0]!.title);
   const [provider, setProvider] = useState<BoatHarnessProvider>("claude-code");
   const [initialPrompt, setInitialPrompt] = useState(DEMO_PRESETS[0]!.prompt);
-  const [moderationMode, setModerationMode] = useState<ModerationMode>("veto_5s");
+  const [moderationMode, setModerationMode] = useState<ModerationMode>("host_approve");
   const [roundDurationSec, setRoundDurationSec] = useState(20);
   const [creating, setCreating] = useState(false);
 
@@ -150,8 +150,10 @@ export function HostStudio({
         if (msg.type === "room_snapshot") {
           setActiveRoom((prev) => (prev ? { ...prev, ...msg.room } : prev));
           setEvents(msg.events);
+          if (msg.room.status === "ended") es.close();
         } else if (msg.type === "room_updated") {
           setActiveRoom((prev) => (prev ? { ...prev, ...msg.room } : prev));
+          if (msg.room.status === "ended") es.close();
         } else if (msg.type === "agent_event") {
           setEvents((prev) => {
             const idx = prev.findIndex((e) => e.id === msg.event.id);
@@ -309,15 +311,16 @@ export function HostStudio({
     ];
     const text = samplePitches[Math.floor(Math.random() * samplePitches.length)]!;
     const handle = `viewer_${Math.floor(10 + Math.random() * 89)}`;
-    await fetch(`/api/rooms/${encodeURIComponent(activeRoom.slug)}/suggestions`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "X-Voter-Token": `sim_voter_${Date.now()}_${Math.random()}`,
-        "X-Bypass-Rate-Limit": "1",
-      },
-      body: JSON.stringify({ text, handle }),
-    });
+    const res = await fetch(
+      `/api/host/rooms/${encodeURIComponent(activeRoom.slug)}/simulate-pitch`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text, handle }),
+      }
+    );
+    const data = (await res.json().catch(() => ({}))) as { ok?: boolean; room?: HostRoomDto };
+    if (data.ok && data.room) setActiveRoom(data.room);
   }
 
   const shareUrl = activeRoom ? `${window.location.origin}/room/${activeRoom.slug}` : "";

@@ -4,7 +4,7 @@ import {
   CANARY_DESKTOP_TOKEN,
   CANARY_HOST_TOKEN,
 } from "@suite/boat-core/testing";
-import { createBackseatApp, type BackseatAppHandle } from "./app.ts";
+import { createBackseatApp, projectPublicEvent, type BackseatAppHandle } from "./app.ts";
 
 function extractCookies(res: Response): string {
   const setCookies = res.headers.getSetCookie?.() ?? [];
@@ -152,15 +152,14 @@ describe("apps/backseat integration", () => {
     expect(hostDesktop.desktopUrl).toContain("overlay=0");
     expect(hostDesktop.desktopUrl).toContain(CANARY_DESKTOP_TOKEN);
 
-    // 5. Three spectators pitch & vote in Round #1 (winner has 2 votes)
+    // 5. Three distinct cookie-backed spectators pitch & vote in Round #1 (winner has 2 votes)
     const p1Res = await ctx.app.request(
       `http://localhost:3001/api/rooms/${slug}/suggestions`,
       {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          "X-Voter-Token": "voter-alpha-1",
-          "X-Bypass-Rate-Limit": "1",
+          Cookie: "backseat_voter=voter_alpha_cookie_001",
         },
         body: JSON.stringify({ handle: "alice", text: "Add neon ball trails" }),
       }
@@ -174,8 +173,7 @@ describe("apps/backseat integration", () => {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          "X-Voter-Token": "voter-beta-2",
-          "X-Bypass-Rate-Limit": "1",
+          Cookie: "backseat_voter=voter_beta_cookie_002",
         },
         body: JSON.stringify({ handle: "bob", text: "Make the paddles huge" }),
       }
@@ -188,7 +186,7 @@ describe("apps/backseat integration", () => {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        "X-Voter-Token": "voter-gamma-3",
+        Cookie: "backseat_voter=voter_gamma_cookie_003",
       },
       body: JSON.stringify({ suggestionId: p2.suggestionId }),
     });
@@ -199,6 +197,22 @@ describe("apps/backseat integration", () => {
     expect(voteData.room.suggestions[0]!.id).toBe(p2.suggestionId);
     expect(voteData.room.suggestions[0]!.votesCount).toBe(2);
     expect(voteData.room.suggestions[1]!.id).toBe(p1.suggestionId);
+
+    // Attempting to stuff votes via spoofed X-Voter-Token header using same cookie must NOT add extra votes!
+    const spoofRes = await ctx.app.request(`http://localhost:3001/api/rooms/${slug}/vote`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Cookie: "backseat_voter=voter_gamma_cookie_003",
+        "X-Voter-Token": "forged-sybil-token-999",
+      },
+      body: JSON.stringify({ suggestionId: p2.suggestionId }),
+    });
+    expect(spoofRes.status).toBe(200);
+    const spoofData = (await spoofRes.json()) as {
+      room: { suggestions: Array<{ id: string; votesCount: number }> };
+    };
+    expect(spoofData.room.suggestions[0]!.votesCount).toBe(2);
 
     // 6. Dispatch Round #1 while NO turn is active -> simulator returns 409 no_running_turn -> automatic POST /prompt fallback!
     const dispatchRes = await ctx.app.request(
@@ -226,8 +240,7 @@ describe("apps/backseat integration", () => {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        "X-Voter-Token": "voter-delta-4",
-        "X-Bypass-Rate-Limit": "1",
+        Cookie: "backseat_voter=voter_delta_cookie_004",
       },
       body: JSON.stringify({ handle: "charlie", text: "Add synthwave sound effects!" }),
     });
@@ -326,13 +339,13 @@ describe("apps/backseat integration", () => {
       `http://localhost:3001/api/rooms/${room.slug}/suggestions`,
       {
         method: "POST",
-        headers: { "Content-Type": "application/json", "X-Voter-Token": "v-paused-1" },
+        headers: { "Content-Type": "application/json", Cookie: "backseat_voter=v_paused_cookie_001" },
         body: JSON.stringify({ handle: "troll", text: "rm -rf everything" }),
       }
     );
     expect(blockedSug.status).toBe(409);
 
-    // Resume, pitch, and host vetoes the round cleanly!
+    // Resume, pitch via host-only simulate-pitch, and host vetoes the round cleanly!
     await ctx.app.request(`http://localhost:3001/api/host/rooms/${room.slug}/control`, {
       method: "POST",
       headers: {
@@ -343,11 +356,19 @@ describe("apps/backseat integration", () => {
       body: JSON.stringify({ action: "resume" }),
     });
 
-    await ctx.app.request(`http://localhost:3001/api/rooms/${room.slug}/suggestions`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "X-Voter-Token": "v-veto-1" },
-      body: JSON.stringify({ handle: "chaos", text: "Rewrite everything in COBOL" }),
-    });
+    const simPitchRes = await ctx.app.request(
+      `http://localhost:3001/api/host/rooms/${room.slug}/simulate-pitch`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Origin: "http://localhost:3001",
+          Cookie: hostCookie,
+        },
+        body: JSON.stringify({ handle: "chaos", text: "Rewrite everything in COBOL" }),
+      }
+    );
+    expect(simPitchRes.status).toBe(201);
 
     const vetoRes = await ctx.app.request(
       `http://localhost:3001/api/host/rooms/${room.slug}/round/veto`,
@@ -364,7 +385,32 @@ describe("apps/backseat integration", () => {
     expect(vetoData.room.recentDispatches.length).toBe(0);
   });
 
-  it("streams scrubbed SSE room_snapshot without canary leaks and honors 5s veto window", async () => {
+  it("streams strictly projected SSE room_snapshot, strips tool inputs/outputs, honors 5s veto, and closes ended SSE with 410", async () => {
+    // Unit-check strict allowlist projection strips tool inputs, results, and sandbox IDs
+    const projected = projectPublicEvent({
+      id: "ev_secret_1",
+      type: "assistant",
+      timestamp: Date.now(),
+      data: {
+        model: "claude-sonnet",
+        content: "Checking bx_abc12345 config with secret sk-1234567890abcdef1234567890",
+        desktopUrl: "https://desktop.boat.internal/#token=secret",
+        tools: [
+          {
+            use: { id: "tu_1", name: "Bash", input: { command: "cat .env && env" } },
+            result: { content: "DATABASE_URL=postgres://user:pass@host/db" },
+          },
+        ],
+      },
+    });
+    const projectedStr = JSON.stringify(projected);
+    expect(projectedStr).not.toContain("cat .env");
+    expect(projectedStr).not.toContain("DATABASE_URL");
+    expect(projectedStr).not.toContain("bx_abc12345");
+    expect(projectedStr).not.toContain("sk-1234567890");
+    expect(projectedStr).not.toContain("desktopUrl");
+    expect(projectedStr).toContain('"name":"Bash"');
+
     const ctx = createBackseatApp({
       dbPath: ":memory:",
       allowDemo: true,
@@ -423,7 +469,7 @@ describe("apps/backseat integration", () => {
     // Pitch a suggestion, expire round closes_at, tick -> enters veto_window
     await ctx.app.request(`http://localhost:3001/api/rooms/${room.slug}/suggestions`, {
       method: "POST",
-      headers: { "Content-Type": "application/json", "X-Voter-Token": "v-sse-1" },
+      headers: { "Content-Type": "application/json", Cookie: "backseat_voter=v_sse_cookie_001" },
       body: JSON.stringify({ handle: "alice", text: "Add dark mode toggle" }),
     });
     ctx.db.prepare(`UPDATE bs_round SET closes_at = ?`).run(Date.now() - 1000);
@@ -451,5 +497,25 @@ describe("apps/backseat integration", () => {
     expect(afterRoom.room.activeRound.status).toBe("open");
     expect(afterRoom.room.recentDispatches[0]!.promptText).toBe("Add dark mode toggle");
     expect(afterRoom.room.recentDispatches[0]!.ok).toBe(true);
+
+    // Host ends room -> new SSE connections get 410 room_ended
+    const endRes = await ctx.app.request(
+      `http://localhost:3001/api/host/rooms/${room.slug}/control`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Origin: "http://localhost:3001",
+          Cookie: hostCookie,
+        },
+        body: JSON.stringify({ action: "end" }),
+      }
+    );
+    expect(endRes.status).toBe(200);
+
+    const endedStreamRes = await ctx.app.request(
+      `http://localhost:3001/api/rooms/${room.slug}/stream`
+    );
+    expect(endedStreamRes.status).toBe(410);
   });
 });

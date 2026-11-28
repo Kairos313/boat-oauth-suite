@@ -1,4 +1,7 @@
+import crypto from "node:crypto";
 import { spawn } from "node:child_process";
+
+const SMOKE_ENC_KEY = crypto.randomBytes(32).toString("hex");
 
 const APPS = [
   { name: "Backseat", filter: "@suite/backseat", port: 3201, dbEnv: "BACKSEAT_DB_PATH", spaPath: "/room/demo" },
@@ -28,6 +31,7 @@ async function smokeOne(app) {
       PORT: String(app.port),
       [app.dbEnv]: ":memory:",
       BOAT_ALLOW_DEMO: "1",
+      BOAT_TOKEN_ENC_KEY: SMOKE_ENC_KEY,
     },
     stdio: ["ignore", "pipe", "pipe"],
   });

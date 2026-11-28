@@ -273,27 +273,47 @@ export class TokenManager {
     this.#markNeedsReauth(connectionId, "disconnected");
   }
 
-  #markNeedsReauth(connectionId: string, reason: string): void {
+  #markNeedsReauth(
+    connectionId: string,
+    reason: string,
+    guard?: { generation: number; ownerId: string }
+  ): void {
     const now = Date.now();
+    let changed = 0;
     this.#db.exec("BEGIN IMMEDIATE");
     try {
-      this.#db
-        .prepare(
-          `UPDATE core_connection
-           SET status = 'needs_reauth', status_reason = ?,
-               access_token_enc = NULL, access_expires_at = NULL,
-               refresh_token_enc = NULL, refresh_state = 'idle',
-               refresh_owner = NULL, refresh_lease_until = NULL,
-               refresh_started_at = NULL, updated_at = ?
-           WHERE id = ?`
-        )
-        .run(reason, now, connectionId);
+      const info = guard
+        ? this.#db
+            .prepare(
+              `UPDATE core_connection
+               SET status = 'needs_reauth', status_reason = ?,
+                   access_token_enc = NULL, access_expires_at = NULL,
+                   refresh_token_enc = NULL, refresh_state = 'idle',
+                   refresh_owner = NULL, refresh_lease_until = NULL,
+                   refresh_started_at = NULL, updated_at = ?
+               WHERE id = ? AND generation = ? AND refresh_owner = ?`
+            )
+            .run(reason, now, connectionId, guard.generation, guard.ownerId)
+        : this.#db
+            .prepare(
+              `UPDATE core_connection
+               SET status = 'needs_reauth', status_reason = ?,
+                   access_token_enc = NULL, access_expires_at = NULL,
+                   refresh_token_enc = NULL, refresh_state = 'idle',
+                   refresh_owner = NULL, refresh_lease_until = NULL,
+                   refresh_started_at = NULL, updated_at = ?
+               WHERE id = ?`
+            )
+            .run(reason, now, connectionId);
+      changed = Number(info.changes);
       this.#db.exec("COMMIT");
     } catch (err) {
       this.#db.exec("ROLLBACK");
       throw err;
     }
-    this.#onAuthRequired?.(connectionId, reason);
+    if (changed > 0) {
+      this.#onAuthRequired?.(connectionId, reason);
+    }
   }
 
   async #waitForReadersDrain(connectionId: string, maxMs = 3000): Promise<void> {
@@ -519,9 +539,14 @@ export class TokenManager {
         }
 
         const errCode = typeof json.error === "string" ? json.error : `http_${res.status}`;
-        if (errCode === "invalid_grant" || res.status === 400 || res.status === 401) {
-          this.#markNeedsReauth(row.id, errCode);
+        if (errCode === "invalid_grant") {
+          this.#markNeedsReauth(row.id, errCode, { generation, ownerId: this.#ownerId });
           throw new AuthRequiredError(errCode);
+        }
+        if (res.status >= 400 && res.status < 500) {
+          throw new TokenRefreshUnavailableError(
+            `Token endpoint rejected refresh (${errCode}, HTTP ${res.status})`
+          );
         }
 
         // 5xx -> retry sequentially within the 55s safe window

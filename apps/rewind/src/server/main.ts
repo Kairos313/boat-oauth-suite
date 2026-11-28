@@ -5,6 +5,17 @@ import { serve } from "@hono/node-server";
 import { serveStatic } from "@hono/node-server/serve-static";
 import { createRewindApp } from "./app.ts";
 
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+for (const envPath of [path.resolve(__dirname, "../../.env"), path.resolve(__dirname, "../../../../.env")]) {
+  if (fs.existsSync(envPath)) {
+    try {
+      process.loadEnvFile?.(envPath);
+    } catch {
+      // Ignore unreadable env file
+    }
+  }
+}
+
 const isProd = process.env.NODE_ENV === "production";
 const { app, db } = createRewindApp();
 

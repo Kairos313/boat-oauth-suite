@@ -699,6 +699,7 @@ export class BoatSimulator {
       const snap = this.#takeAutoSnapshot(sb, sb.snapshots.length + 1);
       const meta: BoatSavedSnapshot = {
         name,
+        sourceSandboxId: sandboxId,
         sandboxId,
         snapshotId: snap.summary.id,
         status: "ready",
@@ -794,6 +795,13 @@ export class BoatSimulator {
         const denied = this.#requireScope(tok, "sandbox.read");
         if (denied) return denied;
         return jsonResponse(200, { ok: true, type: "sandbox.get", sandbox: sb.sandbox });
+      }
+
+      if (rest === "/stop" && method === "POST") {
+        const denied = this.#requireScope(tok, "sandbox.stop");
+        if (denied) return denied;
+        sb.sandbox.state = "archived";
+        return jsonResponse(200, { ok: true, type: "sandbox.stopped", id: sandboxId, status: "archived" });
       }
 
       if (rest === "" && method === "DELETE") {
@@ -1054,6 +1062,7 @@ export class BoatSimulator {
         const denied = this.#requireScope(tok, "agent.prompt");
         if (denied) return denied;
         const convoId =
+          url.searchParams.get("conversation") ||
           (typeof body.conversationId === "string" && body.conversationId) ||
           Array.from(sb.activeTurns.keys())[0];
         if (convoId) {

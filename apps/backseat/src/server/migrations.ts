@@ -40,6 +40,7 @@ export const BACKSEAT_MIGRATIONS: Migration[] = [
         dispatch_method TEXT,
         dispatch_error TEXT,
         dispatched_at INTEGER,
+        UNIQUE (room_id, round_number),
         FOREIGN KEY (room_id) REFERENCES bs_room (id) ON DELETE CASCADE
       );
 

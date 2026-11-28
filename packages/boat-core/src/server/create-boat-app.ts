@@ -72,8 +72,10 @@ const OAUTH_TX_TTL_MS = 10 * 60 * 1000;
 
 export function createBoatApp(config: CreateBoatAppConfig): BoatAppContext {
   const boatOrigin = (config.boatOrigin ?? process.env.BOAT_ORIGIN ?? "https://boat.dev").replace(/\/$/, "");
-  const allowDemo = config.allowDemo ?? process.env.BOAT_ALLOW_DEMO !== "0";
   const isProd = process.env.NODE_ENV === "production";
+  const allowDemo =
+    config.allowDemo ??
+    (isProd ? process.env.BOAT_ALLOW_DEMO === "1" : process.env.BOAT_ALLOW_DEMO !== "0");
   const sidCookieName = isProd ? `__Host-${config.appSlug}_sid` : `${config.appSlug}_sid`;
   const txCookieName = isProd ? `__Host-${config.appSlug}_oauth_tx` : `${config.appSlug}_oauth_tx`;
 
@@ -438,7 +440,7 @@ export function createBoatApp(config: CreateBoatAppConfig): BoatAppContext {
     const iss = c.req.query("iss");
 
     const txCookieVal = getCookie(c, txCookieName);
-    deleteCookie(c, txCookieName, { path: "/" });
+    deleteCookie(c, txCookieName, { path: "/", secure: isProd });
 
     if (!state || !txCookieVal) {
       return c.redirect("/?auth_error=invalid_state");
@@ -537,12 +539,16 @@ export function createBoatApp(config: CreateBoatAppConfig): BoatAppContext {
     };
 
     try {
-      const meRes = await fetcher(`${expectedIss}/api/v1/me`, { headers: tempHeaders });
+      const meRes = await fetcher(`${expectedIss}/api/v1/me`, {
+        headers: tempHeaders,
+        signal: AbortSignal.timeout(15_000),
+      });
       if (meRes.ok) {
         const meJson = (await meRes.json()) as Record<string, unknown>;
         const u = (meJson.user as Record<string, unknown> | undefined) ?? meJson;
         if (u.id || u.userId) userId = String(u.id ?? u.userId);
-        if (typeof u.name === "string") userName = u.name;
+        const rawName = u.displayName ?? u.name ?? u.login;
+        if (typeof rawName === "string" && rawName.trim()) userName = rawName.trim();
         if (typeof u.email === "string") userEmail = u.email;
       }
     } catch {
@@ -550,11 +556,17 @@ export function createBoatApp(config: CreateBoatAppConfig): BoatAppContext {
     }
 
     try {
-      const orgsRes = await fetcher(`${expectedIss}/api/v1/orgs`, { headers: tempHeaders });
+      const orgsRes = await fetcher(`${expectedIss}/api/v1/orgs`, {
+        headers: tempHeaders,
+        signal: AbortSignal.timeout(15_000),
+      });
       if (orgsRes.ok) {
-        const orgsJson = (await orgsRes.json()) as { orgs?: BoatOrg[]; organizations?: BoatOrg[] };
+        const orgsJson = (await orgsRes.json()) as {
+          orgs?: Array<BoatOrg & { active?: boolean }>;
+          organizations?: Array<BoatOrg & { active?: boolean }>;
+        };
         const list = orgsJson.orgs ?? orgsJson.organizations ?? [];
-        const preferred = list.find((o) => o.isDefault) ?? list[0];
+        const preferred = list.find((o) => o.active || o.isDefault) ?? list[0];
         if (preferred) defaultOrgId = preferred.id;
       }
     } catch {
@@ -574,7 +586,7 @@ export function createBoatApp(config: CreateBoatAppConfig): BoatAppContext {
     });
 
     createSessionCookie(c, conn.id, defaultOrgId);
-    return c.redirect(tx.return_to ?? "/");
+    return c.redirect(sanitizeReturnTo(tx.return_to ?? "/"));
   });
 
   app.post("/auth/logout", async (c) => {
@@ -583,7 +595,7 @@ export function createBoatApp(config: CreateBoatAppConfig): BoatAppContext {
     if (rawSid) {
       db.prepare("DELETE FROM core_session WHERE id_hash = ?").run(sha256Buffer(rawSid));
     }
-    deleteCookie(c, sidCookieName, { path: "/" });
+    deleteCookie(c, sidCookieName, { path: "/", secure: isProd });
     if (found) {
       await tokenManager.revokeConnection(found.connection.id);
     }
@@ -715,8 +727,16 @@ export function createBoatApp(config: CreateBoatAppConfig): BoatAppContext {
 }
 
 function sanitizeReturnTo(raw: string | undefined): string {
-  if (!raw || !raw.startsWith("/") || raw.startsWith("//")) return "/";
-  return raw;
+  if (!raw || !raw.startsWith("/") || raw.startsWith("//") || raw.includes("\\")) return "/";
+  if (/[\u0000-\u001f\u007f]/.test(raw)) return "/";
+  try {
+    const parsed = new URL(raw, "https://app.invalid");
+    if (parsed.origin !== "https://app.invalid") return "/";
+    if (parsed.pathname.startsWith("//")) return "/";
+    return `${parsed.pathname}${parsed.search}${parsed.hash}`;
+  } catch {
+    return "/";
+  }
 }
 
 function escapeHtml(s: string): string {

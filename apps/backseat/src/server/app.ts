@@ -130,40 +130,86 @@ function isSafePublicPreviewUrl(url: string | null): string | null {
   }
 }
 
-function scrubUnknown(val: unknown): unknown {
-  if (typeof val === "string") return scrubSecrets(val);
-  if (Array.isArray(val)) return val.map(scrubUnknown);
-  if (val && typeof val === "object") {
-    const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
-      const lower = k.toLowerCase();
-      if (
-        lower === "desktopurl" ||
-        lower === "desktop_url" ||
-        lower === "sshendpoint" ||
-        lower === "ssh_endpoint" ||
-        lower === "ip" ||
-        lower === "token" ||
-        lower === "access_token" ||
-        lower === "refresh_token"
-      ) {
-        continue;
-      }
-      out[k] = scrubUnknown(v);
-    }
-    return out;
-  }
-  return val;
+export function scrubPublicText(text: string, maxLen = 1200): string {
+  const cleaned = scrubSecrets(text).replace(/\bbx_[a-z0-9]{4,32}\b/gi, "[sandbox-redacted]");
+  return cleaned.length > maxLen ? `${cleaned.slice(0, maxLen)}…` : cleaned;
 }
 
-export function scrubPublicEvent(ev: BoatEvent): BoatEvent {
+/**
+ * STRICT ALLOWLIST PROJECTION for spectator-facing Boat events.
+ * Never exposes tool inputs (file paths, commands, env vars), tool results (file contents, stdout),
+ * desktop URLs, SSH endpoints, IPs, sandbox IDs, or tokens.
+ */
+export function projectPublicEvent(ev: BoatEvent): BoatEvent {
+  const src = ev.data as Record<string, unknown> | undefined;
+  let data: Record<string, unknown> | undefined;
+  if (src && typeof src === "object") {
+    data = {};
+    if (typeof src.provider === "string") data.provider = src.provider;
+    if (typeof src.model === "string") data.model = src.model;
+    if (typeof src.status === "string") data.status = src.status;
+    if (typeof src.mode === "string") data.mode = src.mode;
+    if (typeof src.is_streaming === "boolean") data.is_streaming = src.is_streaming;
+    if (typeof src.prompt === "string") data.prompt = scrubPublicText(src.prompt, 800);
+    if (typeof src.message === "string") data.message = scrubPublicText(src.message, 800);
+    if (typeof src.content === "string") data.content = scrubPublicText(src.content, 2000);
+    if (typeof src.text === "string") data.text = scrubPublicText(src.text, 2000);
+    if (typeof src.delta === "string") data.delta = scrubPublicText(src.delta, 800);
+    if (Array.isArray(src.tools)) {
+      data.tools = src.tools.slice(0, 30).map((t) => {
+        const tool = (t && typeof t === "object" ? t : {}) as {
+          use?: { id?: unknown; name?: unknown };
+          name?: unknown;
+          status?: unknown;
+        };
+        const name =
+          typeof tool.use?.name === "string"
+            ? tool.use.name
+            : typeof tool.name === "string"
+              ? tool.name
+              : "Tool";
+        const id = typeof tool.use?.id === "string" ? tool.use.id : undefined;
+        const status = typeof tool.status === "string" ? tool.status : undefined;
+        return {
+          use: id ? { id, name } : { name },
+          ...(status ? { status } : {}),
+        };
+      });
+    }
+  }
   return {
     id: ev.id,
     type: ev.type,
     timestamp: ev.timestamp,
-    data: ev.data ? (scrubUnknown(ev.data) as Record<string, unknown>) : undefined,
+    data,
   };
 }
+
+export const scrubPublicEvent = projectPublicEvent;
+
+function isEventVisibleToRoom(ev: BoatEvent, room: RoomRow): boolean {
+  if (ev.timestamp !== undefined && ev.timestamp !== null) {
+    const ts = typeof ev.timestamp === "number" ? ev.timestamp : Date.parse(String(ev.timestamp));
+    if (Number.isFinite(ts) && ts < room.created_at - 2_000) {
+      return false;
+    }
+  }
+  if (room.conversation_id && ev.data && typeof ev.data === "object") {
+    const d = ev.data as Record<string, unknown>;
+    const conv =
+      typeof d.conversationId === "string"
+        ? d.conversationId
+        : typeof d.conversation_id === "string"
+          ? d.conversation_id
+          : null;
+    if (conv && conv !== room.conversation_id) {
+      return false;
+    }
+  }
+  return true;
+}
+
+const MAX_SPECTATORS_PER_ROOM = 200;
 
 function sleep(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
@@ -180,8 +226,16 @@ export function createBackseatApp(
     dbPath: overrides.dbPath ?? process.env.BACKSEAT_DB_PATH ?? ".data/backseat.sqlite",
     migrationsNamespace: "backseat",
     migrations: BACKSEAT_MIGRATIONS,
-    clientId: overrides.clientId ?? process.env.BACKSEAT_CLIENT_ID ?? "",
-    clientSecret: overrides.clientSecret ?? process.env.BACKSEAT_CLIENT_SECRET ?? "",
+    clientId:
+      overrides.clientId ??
+      process.env.BACKSEAT_BOAT_CLIENT_ID ??
+      process.env.BACKSEAT_CLIENT_ID ??
+      "",
+    clientSecret:
+      overrides.clientSecret ??
+      process.env.BACKSEAT_BOAT_CLIENT_SECRET ??
+      process.env.BACKSEAT_CLIENT_SECRET ??
+      "",
     redirectUri:
       overrides.redirectUri ??
       process.env.BACKSEAT_REDIRECT_URI ??
@@ -199,10 +253,24 @@ export function createBackseatApp(
 
   const { app, db, hub, getBoatClient, getBoatClientByConnection } = boatCtx;
 
-  // Per-room SSE listeners + rate limit map
+  // Per-room SSE listeners, active stream closers, and bounded rate limit map
   const roomListeners = new Map<string, Set<(msg: BackseatStreamMessage) => void>>();
+  const roomStreamClosers = new Map<string, Set<() => void>>();
   const voterLastSuggestAt = new Map<string, number>();
   const dispatchingRounds = new Set<string>();
+
+  function closeAllRoomStreams(roomId: string): void {
+    const closers = roomStreamClosers.get(roomId);
+    if (!closers) return;
+    for (const closeFn of [...closers]) {
+      try {
+        closeFn();
+      } catch {
+        // Ignore already-closed stream
+      }
+    }
+    roomStreamClosers.delete(roomId);
+  }
 
   function getSpectatorCount(roomId: string): number {
     return roomListeners.get(roomId)?.size ?? 0;
@@ -243,10 +311,12 @@ export function createBackseatApp(
     const roundNumber = prevNumber + 1;
     const closesAt = now + room.round_duration_sec * 1000;
     db.prepare(
-      `INSERT INTO bs_round (id, room_id, round_number, status, opens_at, closes_at)
+      `INSERT OR IGNORE INTO bs_round (id, room_id, round_number, status, opens_at, closes_at)
        VALUES (?, ?, ?, 'open', ?, ?)`
     ).run(id, room.id, roundNumber, now, closesAt);
-    return db.prepare(`SELECT * FROM bs_round WHERE id = ?`).get(id) as unknown as RoundRow;
+    return db
+      .prepare(`SELECT * FROM bs_round WHERE room_id = ? AND round_number = ?`)
+      .get(room.id, roundNumber) as unknown as RoundRow;
   }
 
   function buildPublicRoomDto(room: RoomRow, voterTokenHash: string | null = null): PublicRoomDto {
@@ -302,10 +372,10 @@ export function createBackseatApp(
     const recentDispatches: PublicDispatchDto[] = dRows.map((d) => ({
       id: d.id,
       roundNumber: d.round_number,
-      promptText: scrubSecrets(d.prompt_text),
+      promptText: scrubPublicText(d.prompt_text, 400),
       method: d.method as PublicDispatchDto["method"],
       ok: d.ok === 1,
-      detail: d.detail ? scrubSecrets(d.detail) : null,
+      detail: d.detail ? scrubPublicText(d.detail, 240) : null,
       createdAt: d.created_at,
     }));
 
@@ -320,7 +390,7 @@ export function createBackseatApp(
           winningSuggestionId: round.winning_suggestion_id,
           winningText,
           dispatchMethod: round.dispatch_method as PublicRoundDto["dispatchMethod"],
-          dispatchError: round.dispatch_error ? scrubSecrets(round.dispatch_error) : null,
+          dispatchError: round.dispatch_error ? scrubPublicText(round.dispatch_error, 240) : null,
           dispatchedAt: round.dispatched_at,
         }
       : null;
@@ -359,12 +429,8 @@ export function createBackseatApp(
   }
 
   function getOrIssueVoterTokenHash(c: Context): string {
-    const headerToken = c.req.header("X-Voter-Token")?.trim();
-    if (headerToken && headerToken.length >= 6) {
-      return sha256Hex(`hdr:${headerToken}`);
-    }
     let raw = getCookie(c, "backseat_voter");
-    if (!raw) {
+    if (!raw || raw.length < 12) {
       raw = randomBase64Url(18);
       setCookie(c, "backseat_voter", raw, {
         httpOnly: true,
@@ -378,12 +444,8 @@ export function createBackseatApp(
   }
 
   function getExistingVoterTokenHash(c: Context): string | null {
-    const headerToken = c.req.header("X-Voter-Token")?.trim();
-    if (headerToken && headerToken.length >= 6) {
-      return sha256Hex(`hdr:${headerToken}`);
-    }
     const raw = getCookie(c, "backseat_voter");
-    return raw ? sha256Hex(`ck:${raw}`) : null;
+    return raw && raw.length >= 12 ? sha256Hex(`ck:${raw}`) : null;
   }
 
   /**
@@ -457,14 +519,13 @@ export function createBackseatApp(
             detail: `No active turn (${reason}) — started new turn via POST /prompt`,
           };
         } catch (fallbackErr) {
-          const msg =
-            fallbackErr instanceof Error ? scrubSecrets(fallbackErr.message) : "Prompt fallback failed";
-          return { method: "prompt_fallback", ok: false, detail: msg };
+          const code = fallbackErr instanceof BoatApiError ? fallbackErr.code : "upstream_error";
+          return { method: "prompt_fallback", ok: false, detail: `Prompt fallback failed (${code})` };
         }
       }
 
-      const msg = err instanceof Error ? scrubSecrets(err.message) : "Steer failed";
-      return { method: "steer", ok: false, detail: msg };
+      const code = err instanceof BoatApiError ? err.code : "upstream_error";
+      return { method: "steer", ok: false, detail: `Steer delivery failed (${code})` };
     }
   }
 
@@ -472,7 +533,21 @@ export function createBackseatApp(
     if (dispatchingRounds.has(round.id)) return;
     dispatchingRounds.add(round.id);
     try {
-      const result = await dispatchSteerOrPrompt(room, round, winner);
+      // Re-read room and round fresh to prevent racing with pause/end/veto
+      const currentRoom = getRoomById(room.id);
+      const currentRound = db
+        .prepare(`SELECT * FROM bs_round WHERE id = ?`)
+        .get(round.id) as RoundRow | undefined;
+      if (
+        !currentRoom ||
+        currentRoom.status !== "live" ||
+        !currentRound ||
+        (currentRound.status !== "open" && currentRound.status !== "veto_window")
+      ) {
+        return;
+      }
+
+      const result = await dispatchSteerOrPrompt(currentRoom, currentRound, winner);
       const now = Date.now();
 
       db.prepare(`UPDATE bs_suggestion SET status = 'won' WHERE id = ?`).run(winner.id);
@@ -484,15 +559,15 @@ export function createBackseatApp(
              dispatch_error = ?,
              dispatched_at = ?
          WHERE id = ?`
-      ).run(winner.id, result.method, result.ok ? null : result.detail, now, round.id);
+      ).run(winner.id, result.method, result.ok ? null : result.detail, now, currentRound.id);
 
       db.prepare(
         `INSERT INTO bs_dispatch_log (id, room_id, round_number, prompt_text, method, ok, detail, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
       ).run(
         `dsp_${randomBase64Url(10)}`,
-        room.id,
-        round.round_number,
+        currentRoom.id,
+        currentRound.round_number,
         winner.text,
         result.method,
         result.ok ? 1 : 0,
@@ -500,10 +575,10 @@ export function createBackseatApp(
         now
       );
 
-      // Re-fetch room in case conversation_id updated
-      const freshRoom = getRoomById(room.id);
+      // Re-fetch room in case conversation_id or status changed during upstream call
+      const freshRoom = getRoomById(currentRoom.id);
       if (freshRoom && freshRoom.status === "live") {
-        createNextRound(freshRoom, round.round_number);
+        createNextRound(freshRoom, currentRound.round_number);
         broadcastRoom(freshRoom.id, {
           type: "room_updated",
           room: buildPublicRoomDto(freshRoom),
@@ -520,6 +595,14 @@ export function createBackseatApp(
     forceImmediate = false
   ): Promise<void> {
     if (dispatchingRounds.has(round.id)) return;
+    const currentRoom = getRoomById(room.id);
+    const currentRound = db
+      .prepare(`SELECT * FROM bs_round WHERE id = ?`)
+      .get(round.id) as RoundRow | undefined;
+    if (!currentRoom || currentRoom.status !== "live" || !currentRound || currentRound.status !== "open") {
+      return;
+    }
+
     const top = db
       .prepare(
         `SELECT * FROM bs_suggestion
@@ -527,37 +610,37 @@ export function createBackseatApp(
          ORDER BY votes_count DESC, created_at ASC
          LIMIT 1`
       )
-      .get(round.id) as SuggestionRow | undefined;
+      .get(currentRound.id) as SuggestionRow | undefined;
 
     if (!top) {
       // No suggestions submitted during this window; seamlessly roll into next round window
       const now = Date.now();
       db.prepare(`UPDATE bs_round SET closes_at = ? WHERE id = ?`).run(
-        now + room.round_duration_sec * 1000,
-        round.id
+        now + currentRoom.round_duration_sec * 1000,
+        currentRound.id
       );
-      broadcastRoom(room.id, { type: "room_updated", room: buildPublicRoomDto(room) });
+      broadcastRoom(currentRoom.id, { type: "room_updated", room: buildPublicRoomDto(currentRoom) });
       return;
     }
 
-    if (!forceImmediate && room.moderation_mode === "host_approve") {
+    if (!forceImmediate && currentRoom.moderation_mode === "host_approve") {
       db.prepare(
         `UPDATE bs_round SET status = 'veto_window', winning_suggestion_id = ?, veto_until = NULL WHERE id = ?`
-      ).run(top.id, round.id);
-      broadcastRoom(room.id, { type: "room_updated", room: buildPublicRoomDto(room) });
+      ).run(top.id, currentRound.id);
+      broadcastRoom(currentRoom.id, { type: "room_updated", room: buildPublicRoomDto(currentRoom) });
       return;
     }
 
-    if (!forceImmediate && room.moderation_mode === "veto_5s") {
+    if (!forceImmediate && currentRoom.moderation_mode === "veto_5s") {
       const vetoUntil = Date.now() + 5_000;
       db.prepare(
         `UPDATE bs_round SET status = 'veto_window', winning_suggestion_id = ?, veto_until = ? WHERE id = ?`
-      ).run(top.id, vetoUntil, round.id);
-      broadcastRoom(room.id, { type: "room_updated", room: buildPublicRoomDto(room) });
+      ).run(top.id, vetoUntil, currentRound.id);
+      broadcastRoom(currentRoom.id, { type: "room_updated", room: buildPublicRoomDto(currentRoom) });
       return;
     }
 
-    await executeRoundDispatch(room, round, top);
+    await executeRoundDispatch(currentRoom, currentRound, top);
   }
 
   async function tickRoundsNow(): Promise<void> {
@@ -567,11 +650,13 @@ export function createBackseatApp(
       .all() as unknown as RoomRow[];
 
     for (const room of liveRooms) {
-      const round = getActiveRound(room.id);
+      const freshRoom = getRoomById(room.id);
+      if (!freshRoom || freshRoom.status !== "live") continue;
+      const round = getActiveRound(freshRoom.id);
       if (!round || dispatchingRounds.has(round.id)) continue;
 
       if (round.status === "open" && now >= round.closes_at) {
-        await finalizeRoundSelection(room, round, false);
+        await finalizeRoundSelection(freshRoom, round, false);
       } else if (
         round.status === "veto_window" &&
         round.veto_until !== null &&
@@ -579,10 +664,10 @@ export function createBackseatApp(
         round.winning_suggestion_id
       ) {
         const winner = db
-          .prepare(`SELECT * FROM bs_suggestion WHERE id = ?`)
+          .prepare(`SELECT * FROM bs_suggestion WHERE id = ? AND status = 'pending'`)
           .get(round.winning_suggestion_id) as SuggestionRow | undefined;
         if (winner) {
-          await executeRoundDispatch(room, round, winner);
+          await executeRoundDispatch(freshRoom, round, winner);
         }
       }
     }
@@ -666,7 +751,7 @@ export function createBackseatApp(
       body.moderationMode === "veto_5s" ||
       body.moderationMode === "host_approve"
         ? body.moderationMode
-        : "veto_5s";
+        : "host_approve";
 
     const roundDurationSec = Math.min(120, Math.max(5, Number(body.roundDurationSec ?? 20) || 20));
     const title = (body.title?.trim() || "Live Coding Arena").slice(0, 80);
@@ -675,10 +760,7 @@ export function createBackseatApp(
     const sandbox = await ctx.client.getSandbox(sandboxId);
     const sandboxName = sandbox.name || `sandbox-${sandboxId.slice(-4)}`;
 
-    const hostName =
-      ctx.connection.boat_user_name ||
-      ctx.connection.boat_user_email?.split("@")[0] ||
-      "Host";
+    const hostName = ctx.connection.boat_user_name?.trim() || "Host";
 
     const id = `rm_${randomBase64Url(10)}`;
     const slug = generateRoomSlug();
@@ -788,6 +870,9 @@ export function createBackseatApp(
     if (body.action === "pause") {
       db.prepare(`UPDATE bs_room SET status = 'paused' WHERE id = ?`).run(room.id);
     } else if (body.action === "resume") {
+      if (room.status === "ended") {
+        return c.json({ ok: false, code: "room_ended", message: "Ended rooms cannot be resumed." }, 409);
+      }
       db.prepare(`UPDATE bs_room SET status = 'live' WHERE id = ?`).run(room.id);
       const round = getActiveRound(room.id);
       if (round && round.status === "open") {
@@ -798,6 +883,11 @@ export function createBackseatApp(
       }
     } else if (body.action === "end") {
       db.prepare(`UPDATE bs_room SET status = 'ended', ended_at = ? WHERE id = ?`).run(now, room.id);
+      const endedRoom = getRoomById(room.id)!;
+      broadcastRoom(endedRoom.id, { type: "room_updated", room: buildPublicRoomDto(endedRoom) });
+      // Immediately sever all spectator SSE streams and upstream hub subscriptions
+      closeAllRoomStreams(endedRoom.id);
+      return c.json({ ok: true, room: buildHostRoomDto(endedRoom) });
     } else if (body.action === "interrupt") {
       await ctx.client.interruptSandbox(
         room.sandbox_id,
@@ -893,6 +983,59 @@ export function createBackseatApp(
     return c.json({ ok: true, room: buildHostRoomDto(fresh) });
   });
 
+  // Host-only crowd pitch simulator (replaces any public rate-limit/voter-token bypass)
+  app.post("/api/host/rooms/:slug/simulate-pitch", async (c) => {
+    const owned = requireOwnedRoom(c);
+    if ("error" in owned) return owned.error;
+    const { room } = owned;
+    if (room.status !== "live") {
+      return c.json({ ok: false, code: "room_not_live" }, 409);
+    }
+    const round = getActiveRound(room.id);
+    if (!round || round.status !== "open") {
+      return c.json({ ok: false, code: "round_not_open" }, 409);
+    }
+    const body = (await c.req.json().catch(() => ({}))) as { text?: string; handle?: string };
+    const text = (body.text ?? "").trim().replace(/\s+/g, " ");
+    if (text.length < 2 || text.length > 280) {
+      return c.json({ ok: false, code: "invalid_suggestion" }, 400);
+    }
+    const handle = ((body.handle ?? "viewer").trim().replace(/[^a-zA-Z0-9_.-]/g, "") || "viewer").slice(
+      0,
+      24
+    );
+
+    const voterHash = sha256Hex(`sim:${randomBase64Url(12)}`);
+    const now = Date.now();
+    const suggestionId = `sug_${randomBase64Url(10)}`;
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      db.prepare(
+        `INSERT INTO bs_suggestion (id, room_id, round_id, author_handle, voter_token_hash, text, votes_count, status, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, 0, 'pending', ?)`
+      ).run(suggestionId, room.id, round.id, handle, voterHash, text, now);
+
+      db.prepare(
+        `INSERT INTO bs_vote (round_id, voter_token_hash, suggestion_id, created_at)
+         VALUES (?, ?, ?, ?)`
+      ).run(round.id, voterHash, suggestionId, now);
+
+      db.prepare(
+        `UPDATE bs_suggestion
+         SET votes_count = (SELECT COUNT(*) FROM bs_vote WHERE bs_vote.suggestion_id = bs_suggestion.id)
+         WHERE round_id = ?`
+      ).run(round.id);
+      db.exec("COMMIT");
+    } catch (e) {
+      db.exec("ROLLBACK");
+      throw e;
+    }
+
+    const fresh = getRoomById(room.id)!;
+    broadcastRoom(fresh.id, { type: "room_updated", room: buildPublicRoomDto(fresh) });
+    return c.json({ ok: true, suggestionId, room: buildHostRoomDto(fresh) }, 201);
+  });
+
   app.post("/api/host/rooms/:slug/round/:action", async (c) => {
     const owned = requireOwnedRoom(c);
     if ("error" in owned) return owned.error;
@@ -902,6 +1045,9 @@ export function createBackseatApp(
     if (!round) return c.json({ ok: false, code: "no_active_round" }, 404);
 
     if (action === "dispatch") {
+      if (dispatchingRounds.has(round.id)) {
+        return c.json({ ok: false, code: "dispatch_in_progress" }, 409);
+      }
       if (round.status === "veto_window" && round.winning_suggestion_id) {
         const winner = db
           .prepare(`SELECT * FROM bs_suggestion WHERE id = ?`)
@@ -913,6 +1059,12 @@ export function createBackseatApp(
         await finalizeRoundSelection(room, round, true);
       }
     } else if (action === "veto") {
+      if (dispatchingRounds.has(round.id)) {
+        return c.json(
+          { ok: false, code: "dispatch_in_progress", message: "Round dispatch is already in progress." },
+          409
+        );
+      }
       if (round.winning_suggestion_id) {
         db.prepare(`UPDATE bs_suggestion SET status = 'rejected' WHERE id = ?`).run(
           round.winning_suggestion_id
@@ -1024,9 +1176,13 @@ export function createBackseatApp(
     const room = getRoomBySlug(c.req.param("slug"));
     if (!room) return c.json({ ok: false, code: "room_not_found" }, 404);
     const voterHash = getExistingVoterTokenHash(c);
-    const events = hub
-      .getFoldedEvents(room.host_connection_id, room.sandbox_id, room.host_org_id)
-      .map(scrubPublicEvent);
+    const events =
+      room.status === "ended"
+        ? []
+        : hub
+            .getFoldedEvents(room.host_connection_id, room.sandbox_id, room.host_org_id)
+            .filter((ev) => isEventVisibleToRoom(ev, room))
+            .map(projectPublicEvent);
     return c.json({
       ok: true,
       room: buildPublicRoomDto(room, voterHash),
@@ -1069,11 +1225,16 @@ export function createBackseatApp(
     const rateKey = `${room.id}:${voterHash}`;
     const lastAt = voterLastSuggestAt.get(rateKey) ?? 0;
     const now = Date.now();
-    if (now - lastAt < 3_000 && !c.req.header("X-Bypass-Rate-Limit")) {
+    if (now - lastAt < 3_000) {
       return c.json(
         { ok: false, code: "rate_limited", message: "Please wait a couple seconds between suggestions." },
         429
       );
+    }
+    if (voterLastSuggestAt.size > 5_000) {
+      for (const [k, ts] of voterLastSuggestAt) {
+        if (now - ts > 60_000) voterLastSuggestAt.delete(k);
+      }
     }
     voterLastSuggestAt.set(rateKey, now);
 
@@ -1160,17 +1321,27 @@ export function createBackseatApp(
     return c.json({ ok: true, room: dto });
   });
 
-  // Unified spectator SSE stream: room state + live scrubbed agent events
+  // Unified spectator SSE stream: room state + live strictly-projected agent events
   app.get("/api/rooms/:slug/stream", (c) => {
     const room = getRoomBySlug(c.req.param("slug"));
     if (!room) return c.json({ ok: false, code: "room_not_found" }, 404);
+    if (room.status === "ended") {
+      return c.json({ ok: false, code: "room_ended", message: "This room has ended." }, 410);
+    }
+    const existingCount = roomListeners.get(room.id)?.size ?? 0;
+    if (existingCount >= MAX_SPECTATORS_PER_ROOM) {
+      return c.json({ ok: false, code: "room_full", message: "Room spectator limit reached." }, 503);
+    }
+
     const voterHash = getExistingVoterTokenHash(c);
     const lastIdRaw = c.req.header("Last-Event-ID");
     const lastEventId = lastIdRaw ? Number(lastIdRaw) : undefined;
 
     return streamSSE(c, async (stream) => {
       let seq = 1;
+      let closed = false;
       const sendMsg = (msg: BackseatStreamMessage, idOverride?: number) => {
+        if (closed) return;
         const id = idOverride ?? ++seq;
         void stream.writeSSE({
           id: String(id),
@@ -1193,7 +1364,8 @@ export function createBackseatApp(
       // Send initial room snapshot
       const initialEvents = hub
         .getFoldedEvents(room.host_connection_id, room.sandbox_id, room.host_org_id)
-        .map(scrubPublicEvent);
+        .filter((ev) => isEventVisibleToRoom(ev, room))
+        .map(projectPublicEvent);
       sendMsg({
         type: "room_snapshot",
         room: buildPublicRoomDto(room, voterHash),
@@ -1206,24 +1378,29 @@ export function createBackseatApp(
         room.sandbox_id,
         room.host_org_id,
         (hubMsg) => {
+          if (closed) return;
+          const freshRoom = getRoomById(room.id);
+          if (!freshRoom || freshRoom.status === "ended") {
+            finish();
+            return;
+          }
           if (hubMsg.kind === "snapshot") {
             const payload = hubMsg.payload as { events?: BoatEvent[] };
-            const freshRoom = getRoomById(room.id);
-            if (freshRoom) {
-              sendMsg(
-                {
-                  type: "room_snapshot",
-                  room: buildPublicRoomDto(freshRoom, voterHash),
-                  events: (payload.events ?? []).map(scrubPublicEvent),
-                },
-                hubMsg.seq
-              );
-            }
+            sendMsg(
+              {
+                type: "room_snapshot",
+                room: buildPublicRoomDto(freshRoom, voterHash),
+                events: (payload.events ?? [])
+                  .filter((ev) => isEventVisibleToRoom(ev, freshRoom))
+                  .map(projectPublicEvent),
+              },
+              hubMsg.seq
+            );
           } else if (hubMsg.kind === "event") {
             const raw = hubMsg.payload as BoatEvent | { event?: BoatEvent };
             const ev = "id" in raw && "type" in raw ? raw : raw.event;
-            if (ev) {
-              sendMsg({ type: "agent_event", event: scrubPublicEvent(ev) }, hubMsg.seq);
+            if (ev && isEventVisibleToRoom(ev, freshRoom)) {
+              sendMsg({ type: "agent_event", event: projectPublicEvent(ev) }, hubMsg.seq);
             }
           } else if (hubMsg.kind === "auth_required") {
             sendMsg({ type: "auth_required", reason: "Host re-authentication required" }, hubMsg.seq);
@@ -1234,21 +1411,41 @@ export function createBackseatApp(
 
       // Keepalive heartbeat every 15s
       const hb = setInterval(() => {
-        void stream.writeSSE({ event: "heartbeat", data: "{}" });
+        if (!closed) {
+          void stream.writeSSE({ event: "heartbeat", data: "{}" });
+        }
       }, 15_000);
 
+      let resolveDone: (() => void) | null = null;
+      const finish = () => {
+        if (closed) return;
+        closed = true;
+        clearInterval(hb);
+        unsubHub();
+        listeners?.delete(listener);
+        roomStreamClosers.get(room.id)?.delete(finish);
+        if (roomStreamClosers.get(room.id)?.size === 0) {
+          roomStreamClosers.delete(room.id);
+        }
+        if (listeners && listeners.size === 0) {
+          roomListeners.delete(room.id);
+        } else {
+          broadcastRoom(room.id, { type: "spectator_count", count: listeners?.size ?? 0 });
+        }
+        resolveDone?.();
+      };
+
+      let closers = roomStreamClosers.get(room.id);
+      if (!closers) {
+        closers = new Set();
+        roomStreamClosers.set(room.id, closers);
+      }
+      closers.add(finish);
+
       await new Promise<void>((resolve) => {
-        stream.onAbort(() => {
-          clearInterval(hb);
-          unsubHub();
-          listeners?.delete(listener);
-          if (listeners && listeners.size === 0) {
-            roomListeners.delete(room.id);
-          } else {
-            broadcastRoom(room.id, { type: "spectator_count", count: listeners?.size ?? 0 });
-          }
-          resolve();
-        });
+        resolveDone = resolve;
+        stream.onAbort(finish);
+        c.req.raw.signal.addEventListener("abort", finish, { once: true });
       });
     });
   });
@@ -1260,6 +1457,9 @@ export function createBackseatApp(
       if (timerHandle) {
         clearInterval(timerHandle);
         timerHandle = null;
+      }
+      for (const roomId of [...roomStreamClosers.keys()]) {
+        closeAllRoomStreams(roomId);
       }
       db.close();
     },
