@@ -1220,9 +1220,10 @@ export function createBackseatApp(
               );
             }
           } else if (hubMsg.kind === "event") {
-            const payload = hubMsg.payload as { event?: BoatEvent };
-            if (payload.event) {
-              sendMsg({ type: "agent_event", event: scrubPublicEvent(payload.event) }, hubMsg.seq);
+            const raw = hubMsg.payload as BoatEvent | { event?: BoatEvent };
+            const ev = "id" in raw && "type" in raw ? raw : raw.event;
+            if (ev) {
+              sendMsg({ type: "agent_event", event: scrubPublicEvent(ev) }, hubMsg.seq);
             }
           } else if (hubMsg.kind === "auth_required") {
             sendMsg({ type: "auth_required", reason: "Host re-authentication required" }, hubMsg.seq);

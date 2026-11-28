@@ -20,6 +20,7 @@ interface ChannelState {
   etag: string | null;
   abortController: AbortController | null;
   running: boolean;
+  pumpGen: number;
 }
 
 const MAX_RING_SIZE = 200;
@@ -87,6 +88,7 @@ export class SandboxEventHub {
         etag: null,
         abortController: null,
         running: false,
+        pumpGen: 0,
       };
       this.#channels.set(key, ch);
     }
@@ -114,13 +116,16 @@ export class SandboxEventHub {
     }
 
     if (!ch.running) {
-      void this.#pump(ch);
+      ch.pumpGen += 1;
+      ch.running = true;
+      void this.#pump(ch, ch.pumpGen);
     }
 
     return () => {
       ch!.subscribers.delete(listener);
       if (ch!.subscribers.size === 0) {
         ch!.running = false;
+        ch!.pumpGen += 1;
         ch!.abortController?.abort();
         // Keep folded events warm briefly, delete channel if idle
         setTimeout(() => {
@@ -128,7 +133,7 @@ export class SandboxEventHub {
           if (current && current.subscribers.size === 0) {
             this.#channels.delete(key);
           }
-        }, 30_000);
+        }, 30_000).unref?.();
       }
     };
   }
@@ -163,62 +168,66 @@ export class SandboxEventHub {
     }
   }
 
-  async #pump(ch: ChannelState): Promise<void> {
-    ch.running = true;
+  async #pump(ch: ChannelState, myGen: number): Promise<void> {
     const client = this.#createClient(ch.connectionId, ch.orgId);
 
-    while (ch.running && ch.subscribers.size > 0) {
-      // Initial/incremental ETag poll for full history consistency
-      try {
-        const page = await client.listEvents(ch.sandboxId, {
-          sort: "asc",
-          limit: 200,
-          etag: ch.etag,
-        });
-        if (!page.notModified) {
-          ch.etag = page.etag;
-          for (const ev of page.events) {
-            this.#upsertEvent(ch, ev);
+    try {
+      while (ch.running && ch.pumpGen === myGen && ch.subscribers.size > 0) {
+        // Initial/incremental ETag poll for full history consistency
+        try {
+          const page = await client.listEvents(ch.sandboxId, {
+            sort: "asc",
+            limit: 200,
+            etag: ch.etag,
+          });
+          if (ch.pumpGen !== myGen) break;
+          if (!page.notModified) {
+            ch.etag = page.etag;
+            for (const ev of page.events) {
+              this.#upsertEvent(ch, ev);
+            }
           }
+        } catch {
+          // Fall through to stream/retry backoff
         }
-      } catch {
-        // Fall through to stream/retry backoff
-      }
 
-      if (!ch.running || ch.subscribers.size === 0) break;
+        if (!ch.running || ch.pumpGen !== myGen || ch.subscribers.size === 0) break;
 
-      // Try upstream NDJSON stream with a 45s watchdog; fall back gracefully to ETag poll
-      const ac = new AbortController();
-      ch.abortController = ac;
-      let watchdog: ReturnType<typeof setTimeout> | null = null;
-      const resetWatchdog = () => {
-        if (watchdog) clearTimeout(watchdog);
-        watchdog = setTimeout(() => ac.abort(), 45_000);
-      };
+        // Try upstream NDJSON stream with a 45s watchdog; fall back gracefully to ETag poll
+        const ac = new AbortController();
+        ch.abortController = ac;
+        let watchdog: ReturnType<typeof setTimeout> | null = null;
+        const resetWatchdog = () => {
+          if (watchdog) clearTimeout(watchdog);
+          watchdog = setTimeout(() => ac.abort(), 45_000);
+        };
 
-      try {
-        resetWatchdog();
-        for await (const frame of client.streamEvents(ch.sandboxId, { signal: ac.signal })) {
+        try {
           resetWatchdog();
-          if (!ch.running || ch.subscribers.size === 0) break;
-          if (frame.type === "event" && frame.event) {
-            this.#upsertEvent(ch, frame.event);
-          } else if (frame.type === "reconnect") {
-            break;
+          for await (const frame of client.streamEvents(ch.sandboxId, { signal: ac.signal })) {
+            resetWatchdog();
+            if (!ch.running || ch.pumpGen !== myGen || ch.subscribers.size === 0) break;
+            if (frame.type === "event" && frame.event) {
+              this.#upsertEvent(ch, frame.event);
+            } else if (frame.type === "reconnect") {
+              break;
+            }
           }
+        } catch {
+          // Stream unavailable or aborted (e.g., token rotation) -> brief backoff and re-poll
+        } finally {
+          if (watchdog) clearTimeout(watchdog);
+          if (ch.abortController === ac) ch.abortController = null;
         }
-      } catch {
-        // Stream unavailable or aborted (e.g., token rotation) -> brief backoff and re-poll
-      } finally {
-        if (watchdog) clearTimeout(watchdog);
-        if (ch.abortController === ac) ch.abortController = null;
-      }
 
-      if (ch.running && ch.subscribers.size > 0) {
-        await new Promise((r) => setTimeout(r, 1500));
+        if (ch.running && ch.pumpGen === myGen && ch.subscribers.size > 0) {
+          await new Promise((r) => setTimeout(r, 1500));
+        }
+      }
+    } finally {
+      if (ch.pumpGen === myGen) {
+        ch.running = false;
       }
     }
-
-    ch.running = false;
   }
 }
