@@ -23,11 +23,17 @@ const ctx = createBackseatApp();
 
 if (isProd) {
   const distDir = path.resolve(__dirname, "../../dist");
+  const root = path.relative(process.cwd(), distDir) || ".";
+  const indexPath = path.join(distDir, "index.html");
+
+  ctx.app.all("/api/*", (c) => c.json({ ok: false, code: "not_found", message: "Unknown API route" }, 404));
+  ctx.app.all("/auth/*", (c) => c.json({ ok: false, code: "not_found", message: "Unknown auth route" }, 404));
+
   if (fs.existsSync(distDir)) {
-    ctx.app.use("/*", serveStatic({ root: distDir }));
+    ctx.app.use("/*", serveStatic({ root }));
     ctx.app.get("*", (c) => {
-      const indexHtml = fs.readFileSync(path.join(distDir, "index.html"), "utf8");
-      return c.html(indexHtml);
+      c.header("Cache-Control", "no-cache");
+      return c.html(fs.readFileSync(indexPath, "utf8"));
     });
   }
 }

@@ -1,0 +1,46 @@
+# Deploy with:
+#   fly apps create multiverse-live
+#   fly secrets set -c deploy/fly.multiverse.toml \
+#     BOAT_TOKEN_ENC_KEY="$(openssl rand -hex 32)" \
+#     MULTIVERSE_BOAT_CLIENT_ID="..." \
+#     MULTIVERSE_BOAT_CLIENT_SECRET="..." \
+#     MULTIVERSE_REDIRECT_URI="https://multiverse-live.fly.dev/auth/boat/callback"
+#   fly deploy -c deploy/fly.multiverse.toml
+
+app = "multiverse-live"
+primary_region = "sjc"
+
+[build]
+  dockerfile = "../Dockerfile"
+  [build.args]
+    APP_NAME = "multiverse"
+
+[env]
+  NODE_ENV = "production"
+  PORT = "8080"
+  MULTIVERSE_DB_PATH = "/data/multiverse.sqlite"
+  BOAT_ORIGIN = "https://boat.dev"
+
+[mounts]
+  source = "multiverse_data"
+  destination = "/data"
+  initial_size = "1gb"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = "off"
+  auto_start_machines = true
+  min_machines_running = 1
+
+  [[http_service.checks]]
+    grace_period = "10s"
+    interval = "15s"
+    method = "GET"
+    path = "/api/health"
+    timeout = "5s"
+
+[[vm]]
+  memory = "512mb"
+  cpu_kind = "shared"
+  cpus = 1

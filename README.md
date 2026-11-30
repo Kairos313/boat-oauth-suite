@@ -53,43 +53,45 @@ Click **"Try Interactive OAuth Simulator"** on any app to test the full OAuth 2 
 
 ## Connecting Real "Sign in with Boat" OAuth Apps
 
-Register each app with the Boat CLI (no `"boat"` in the app name, `http://localhost` redirect URIs):
+First authenticate the Boat CLI with a personal user session (`boat login` — API keys cannot manage OAuth apps), then run the helper script to register all three apps and populate `.env` automatically:
 
 ```bash
-# 1. Backseat (zero spending scopes)
-boat app create \
-  --name "Backseat" \
-  --redirect-uri "http://localhost:3001/auth/boat/callback" \
-  --scopes "account.read,sandbox.read,agent.prompt,desktop,host"
-
-# 2. Rewind
-boat app create \
-  --name "Rewind" \
-  --redirect-uri "http://localhost:3002/auth/boat/callback" \
-  --scopes "account.read,sandbox.read,sandbox.create,sandbox.fork,sandbox.delete-own,agent.prompt,snapshot.read,snapshot.write"
-
-# 3. Multiverse
-boat app create \
-  --name "Multiverse" \
-  --redirect-uri "http://localhost:3003/auth/boat/callback" \
-  --scopes "account.read,sandbox.read,sandbox.fork,sandbox.stop,sandbox.delete-own,agent.prompt,desktop,snapshot.read"
+boat login
+node scripts/register-boat-apps.mjs
+# Or include production callback URLs at the same time:
+node scripts/register-boat-apps.mjs \
+  --backseat-url https://backseat-live.fly.dev \
+  --rewind-url https://rewind-live.fly.dev \
+  --multiverse-url https://multiverse-live.fly.dev
 ```
 
-Copy the resulting client IDs (and optional client secrets) into `.env` (see `.env.example`; each server loads `.env` automatically on startup), then click **"Sign in with Boat"** in each app!
+Or register them manually with the Boat CLI (no `"boat"` in any app name; scopes are requested dynamically per-authorize URL):
+
+```bash
+boat app create "Backseat"   --redirect-uri "http://localhost:3001/auth/boat/callback"
+boat app create "Rewind"     --redirect-uri "http://localhost:3002/auth/boat/callback"
+boat app create "Multiverse" --redirect-uri "http://localhost:3003/auth/boat/callback"
+```
+
+Copy the resulting client IDs and secrets into `.env` (see `.env.example`; each server loads `.env` automatically on startup), then click **"Sign in with Boat"** in each app!
 
 ---
 
-## Verification & Production Build
+## Verification & Deployment
 
 ```bash
-# Typecheck, test, build, and run live production smoke tests for all 3 apps
+# Typecheck, test, build, and run live production smoke tests (including static JS assets) for all 3 apps
 pnpm typecheck
 pnpm test
 pnpm build
 node scripts/smoke-all.mjs
 
-# Run production single-port servers (requires a 64-hex BOAT_TOKEN_ENC_KEY in .env or env)
-PORT=3001 pnpm --filter @suite/backseat start
-PORT=3002 pnpm --filter @suite/rewind start
-PORT=3003 pnpm --filter @suite/multiverse start
+# Run all 3 production servers via Docker Compose (ports 3001, 3002, 3003 + persistent SQLite volumes)
+docker compose up --build
+
+# Or deploy individually to Fly.io (configs in deploy/fly.*.toml) or Render (deploy/render.yaml)
+fly deploy -c deploy/fly.backseat.toml
+fly deploy -c deploy/fly.rewind.toml
+fly deploy -c deploy/fly.multiverse.toml
 ```
+

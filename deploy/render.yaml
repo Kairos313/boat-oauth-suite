@@ -1,0 +1,96 @@
+# Render Blueprint for all 3 Sign in with Boat apps.
+# Import via Render Dashboard -> Blueprints -> New Blueprint Instance.
+services:
+  - type: web
+    name: backseat-live
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    dockerCommand: ""
+    plan: starter
+    healthCheckPath: /api/health
+    disk:
+      name: backseat-data
+      mountPath: /data
+      sizeGB: 1
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: APP_NAME
+        value: backseat
+      - key: PORT
+        value: "8080"
+      - key: BACKSEAT_DB_PATH
+        value: /data/backseat.sqlite
+      - key: BOAT_ORIGIN
+        value: https://boat.dev
+      - key: BOAT_TOKEN_ENC_KEY
+        sync: false
+      - key: BACKSEAT_BOAT_CLIENT_ID
+        sync: false
+      - key: BACKSEAT_BOAT_CLIENT_SECRET
+        sync: false
+      - key: BACKSEAT_REDIRECT_URI
+        sync: false
+
+  - type: web
+    name: rewind-live
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    plan: starter
+    healthCheckPath: /api/health
+    disk:
+      name: rewind-data
+      mountPath: /data
+      sizeGB: 1
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: APP_NAME
+        value: rewind
+      - key: PORT
+        value: "8080"
+      - key: REWIND_DB_PATH
+        value: /data/rewind.sqlite
+      - key: BOAT_ORIGIN
+        value: https://boat.dev
+      - key: BOAT_TOKEN_ENC_KEY
+        sync: false
+      - key: REWIND_BOAT_CLIENT_ID
+        sync: false
+      - key: REWIND_BOAT_CLIENT_SECRET
+        sync: false
+      - key: REWIND_REDIRECT_URI
+        sync: false
+
+  - type: web
+    name: multiverse-live
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    plan: starter
+    healthCheckPath: /api/health
+    disk:
+      name: multiverse-data
+      mountPath: /data
+      sizeGB: 1
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: APP_NAME
+        value: multiverse
+      - key: PORT
+        value: "8080"
+      - key: MULTIVERSE_DB_PATH
+        value: /data/multiverse.sqlite
+      - key: BOAT_ORIGIN
+        value: https://boat.dev
+      - key: BOAT_TOKEN_ENC_KEY
+        sync: false
+      - key: MULTIVERSE_BOAT_CLIENT_ID
+        sync: false
+      - key: MULTIVERSE_BOAT_CLIENT_SECRET
+        sync: false
+      - key: MULTIVERSE_REDIRECT_URI
+        sync: false

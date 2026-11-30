@@ -60,7 +60,19 @@ async function smokeOne(app) {
       throw new Error(`${app.name} ${app.spaPath} did not return SPA index.html`);
     }
 
-    console.log(`✓ ${app.name} live smoke test passed on :${app.port} (scopes=${session.requestedScopes.length})`);
+    const assetMatch = html.match(/src="(\/assets\/[^"]+\.js)"/);
+    if (!assetMatch) {
+      throw new Error(`${app.name} index.html missing built /assets/*.js script tag`);
+    }
+    const assetRes = await fetch(`${base}${assetMatch[1]}`);
+    const assetType = assetRes.headers.get("content-type") ?? "";
+    if (!assetRes.ok || !assetType.includes("javascript")) {
+      throw new Error(
+        `${app.name} asset ${assetMatch[1]} failed: HTTP ${assetRes.status} (${assetType})`
+      );
+    }
+
+    console.log(`✓ ${app.name} live smoke test passed on :${app.port} (scopes=${session.requestedScopes.length}, asset=${assetMatch[1]})`);
   } catch (err) {
     console.error(`✗ ${app.name} failed:`, err, stderr ? `\nSTDERR:\n${stderr}` : "");
     throw err;

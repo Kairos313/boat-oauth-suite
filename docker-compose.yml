@@ -1,0 +1,56 @@
+services:
+  backseat:
+    image: boat-suite:latest
+    build:
+      context: .
+    env_file:
+      - .env
+    environment:
+      NODE_ENV: production
+      APP_NAME: backseat
+      PORT: "3001"
+      BACKSEAT_DB_PATH: /data/backseat.sqlite
+    ports:
+      - "3001:3001"
+    volumes:
+      - backseat_data:/data
+    restart: unless-stopped
+
+  rewind:
+    image: boat-suite:latest
+    build:
+      context: .
+    env_file:
+      - .env
+    environment:
+      NODE_ENV: production
+      APP_NAME: rewind
+      PORT: "3002"
+      REWIND_DB_PATH: /data/rewind.sqlite
+    ports:
+      - "3002:3002"
+    volumes:
+      - rewind_data:/data
+    restart: unless-stopped
+
+  multiverse:
+    image: boat-suite:latest
+    build:
+      context: .
+    env_file:
+      - .env
+    environment:
+      NODE_ENV: production
+      APP_NAME: multiverse
+      PORT: "3003"
+      MULTIVERSE_DB_PATH: /data/multiverse.sqlite
+    ports:
+      - "3003:3003"
+    volumes:
+      - multiverse_data:/data
+    restart: unless-stopped
+
+volumes:
+  backseat_data:
+  rewind_data:
+  multiverse_data:

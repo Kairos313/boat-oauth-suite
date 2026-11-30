@@ -1,0 +1,46 @@
+# Deploy with:
+#   fly apps create backseat-live
+#   fly secrets set -c deploy/fly.backseat.toml \
+#     BOAT_TOKEN_ENC_KEY="$(openssl rand -hex 32)" \
+#     BACKSEAT_BOAT_CLIENT_ID="..." \
+#     BACKSEAT_BOAT_CLIENT_SECRET="..." \
+#     BACKSEAT_REDIRECT_URI="https://backseat-live.fly.dev/auth/boat/callback"
+#   fly deploy -c deploy/fly.backseat.toml
+
+app = "backseat-live"
+primary_region = "sjc"
+
+[build]
+  dockerfile = "../Dockerfile"
+  [build.args]
+    APP_NAME = "backseat"
+
+[env]
+  NODE_ENV = "production"
+  PORT = "8080"
+  BACKSEAT_DB_PATH = "/data/backseat.sqlite"
+  BOAT_ORIGIN = "https://boat.dev"
+
+[mounts]
+  source = "backseat_data"
+  destination = "/data"
+  initial_size = "1gb"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = "off"
+  auto_start_machines = true
+  min_machines_running = 1
+
+  [[http_service.checks]]
+    grace_period = "10s"
+    interval = "15s"
+    method = "GET"
+    path = "/api/health"
+    timeout = "5s"
+
+[[vm]]
+  memory = "512mb"
+  cpu_kind = "shared"
+  cpus = 1
