@@ -231,7 +231,6 @@ const Race: React.FC = () => {
 
 const Badges: React.FC = () => {
   const f = useCurrentFrame();
-  const n = [0, 1, 2, 3, 4].filter((i) => f >= SCOPE_FIRST + i * SCOPE_STAGGER).length;
   return (
     <AbsoluteFill style={{ alignItems: "center", justifyContent: "center", flexDirection: "column", gap: 40 }}>
       <div
@@ -267,7 +266,7 @@ const Badges: React.FC = () => {
       >
         <Shield size={92} color={C.sky} strokeWidth={2.4} />
         <span>
-          <span style={{ color: C.sky, fontVariantNumeric: "tabular-nums" }}>{Math.max(1, n)}</span> LEAST-PRIVILEGE SCOPES
+          <span style={{ color: C.sky, fontVariantNumeric: "tabular-nums" }}>{countTo(f, 1, 5, BADGE_2 + 2, BADGE_2 + 16)}</span> LEAST-PRIVILEGE SCOPES
         </span>
       </div>
       <div style={{ display: "flex", gap: 16 }}>

@@ -295,10 +295,15 @@ export const ChaosKillSwitch: React.FC = () => {
   const watching = countTo(f, 212, 1048, EXPLODE_START, VETO_OPEN + 40, EASE_IO);
 
   // Rising tension: deterministic shake + heartbeat on every veto second.
-  const shakeAmp = 3.2 * ramp(f, EXPLODE_START + 20, 90) * fadeOut(f, CLICK_VETO, 6);
-  const sx = Math.sin(f * 1.93) * shakeAmp;
-  const sy = Math.cos(f * 2.41) * shakeAmp;
   const beat = Math.max(pulse(f, VETO_OPEN, 3, 16), pulse(f, VETO_4, 3, 16), pulse(f, VETO_3, 3, 16), pulse(f, VETO_2, 3, 16));
+  // A low tremor that builds with the vote explosion, plus a short kick on each veto second.
+  const tremor = 1.1 * ramp(f, EXPLODE_START + 20, 90) * fadeOut(f, CLICK_VETO, 6);
+  const kick =
+    4.2 *
+    Math.max(pulse(f, VETO_OPEN, 2, 10), pulse(f, VETO_4, 2, 10), pulse(f, VETO_3, 2, 10), pulse(f, VETO_2, 2, 10)) *
+    fadeOut(f, CLICK_VETO, 4);
+  const sx = Math.sin(f * 1.13) * tremor + Math.sin(f * 2.9) * kick;
+  const sy = Math.cos(f * 1.41) * tremor + Math.cos(f * 2.3) * kick * 0.6;
   const slam = Math.max(pulse(f, CLICK_VETO, 2, 12), pulse(f, CLICK_PAUSE, 2, 12), pulse(f, CLICK_INTERRUPT, 2, 12));
 
   const hotVeto = ramp(f, VETO_OPEN, 12) * fadeOut(f, CLICK_VETO + 4, 10) * (0.55 + 0.45 * beat);
