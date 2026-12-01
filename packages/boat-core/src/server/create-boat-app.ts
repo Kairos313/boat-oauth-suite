@@ -240,7 +240,11 @@ export function createBoatApp(config: CreateBoatAppConfig): BoatAppContext {
         return c.redirect("/auth/boat/start?mode=demo");
       }
       return c.json(
-        { ok: false, code: "oauth_not_configured", message: "BOAT_CLIENT_ID is not configured" },
+        {
+          ok: false,
+          code: "oauth_not_configured",
+          message: `${config.appSlug.toUpperCase()}_BOAT_CLIENT_ID is not configured`,
+        },
         503
       );
     }
@@ -340,13 +344,14 @@ export function createBoatApp(config: CreateBoatAppConfig): BoatAppContext {
       )
       .join("");
 
-    c.header("Content-Security-Policy", "default-src 'self'; style-src 'unsafe-inline'");
+    c.header("Content-Security-Policy", "default-src 'self'; style-src 'unsafe-inline'; img-src 'self' data:");
     return c.html(`<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
   <title>Authorize ${escapeHtml(config.appName)} — Boat OAuth Simulator</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23090b10'/%3E%3Cpath d='M7 20l9-12 9 12H7z' fill='%2338bdf8'/%3E%3C/svg%3E" />
   <style>
     body { margin: 0; font-family: ui-sans-serif, system-ui, sans-serif; background: #090b10; color: #e5e7eb; display: grid; place-items: center; min-height: 100vh; padding: 24px; }
     .card { width: 100%; max-width: 560px; background: #111520; border: 1px solid #262e42; border-radius: 16px; padding: 28px; box-shadow: 0 24px 64px rgba(0,0,0,0.6); }

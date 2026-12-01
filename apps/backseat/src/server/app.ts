@@ -254,7 +254,7 @@ export function createBackseatApp(
   const { app, db, hub, getBoatClient, getBoatClientByConnection } = boatCtx;
 
   // Per-room SSE listeners, active stream closers, and bounded rate limit map
-  const roomListeners = new Map<string, Set<(msg: BackseatStreamMessage) => void>>();
+  const roomListeners = new Map<string, Set<(msg: BackseatStreamMessage) => void | Promise<void>>>();
   const roomStreamClosers = new Map<string, Set<() => void>>();
   const voterLastSuggestAt = new Map<string, number>();
   const dispatchingRounds = new Set<string>();
@@ -276,16 +276,21 @@ export function createBackseatApp(
     return roomListeners.get(roomId)?.size ?? 0;
   }
 
-  function broadcastRoom(roomId: string, msg: BackseatStreamMessage): void {
+  function broadcastRoom(roomId: string, msg: BackseatStreamMessage): Promise<void> {
     const set = roomListeners.get(roomId);
-    if (!set) return;
-    for (const fn of set) {
+    if (!set || set.size === 0) return Promise.resolve();
+    const pending: Promise<void>[] = [];
+    for (const fn of [...set]) {
       try {
-        fn(msg);
+        const res = fn(msg);
+        if (res && typeof (res as Promise<void>).then === "function") {
+          pending.push((res as Promise<void>).catch(() => {}));
+        }
       } catch {
         // Ignore dead listener
       }
     }
+    return pending.length > 0 ? Promise.all(pending).then(() => undefined) : Promise.resolve();
   }
 
   function getRoomBySlug(slug: string): RoomRow | null {
@@ -884,8 +889,11 @@ export function createBackseatApp(
     } else if (body.action === "end") {
       db.prepare(`UPDATE bs_room SET status = 'ended', ended_at = ? WHERE id = ?`).run(now, room.id);
       const endedRoom = getRoomById(room.id)!;
-      broadcastRoom(endedRoom.id, { type: "room_updated", room: buildPublicRoomDto(endedRoom) });
-      // Immediately sever all spectator SSE streams and upstream hub subscriptions
+      await Promise.race([
+        broadcastRoom(endedRoom.id, { type: "room_updated", room: buildPublicRoomDto(endedRoom) }),
+        new Promise<void>((resolve) => setTimeout(resolve, 150)),
+      ]);
+      // Sever all spectator SSE streams and upstream hub subscriptions after flushing ended frame
       closeAllRoomStreams(endedRoom.id);
       return c.json({ ok: true, room: buildHostRoomDto(endedRoom) });
     } else if (body.action === "interrupt") {
@@ -1340,14 +1348,16 @@ export function createBackseatApp(
     return streamSSE(c, async (stream) => {
       let seq = 1;
       let closed = false;
-      const sendMsg = (msg: BackseatStreamMessage, idOverride?: number) => {
-        if (closed) return;
+      const sendMsg = (msg: BackseatStreamMessage, idOverride?: number): Promise<void> => {
+        if (closed) return Promise.resolve();
         const id = idOverride ?? ++seq;
-        void stream.writeSSE({
-          id: String(id),
-          event: msg.type,
-          data: JSON.stringify(msg),
-        });
+        return stream
+          .writeSSE({
+            id: String(id),
+            event: msg.type,
+            data: JSON.stringify(msg),
+          })
+          .catch(() => {});
       };
 
       let listeners = roomListeners.get(room.id);

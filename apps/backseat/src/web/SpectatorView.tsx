@@ -62,6 +62,80 @@ export function SpectatorView({
   // Initial fetch + SSE live subscription
   useEffect(() => {
     let active = true;
+    let es: EventSource | null = null;
+
+    const connectStream = () => {
+      if (!active || es) return;
+      const source = new EventSource(`/api/rooms/${encodeURIComponent(slug)}/stream`);
+      es = source;
+      source.onopen = () => setConnected(true);
+      source.onerror = () => {
+        setConnected(false);
+        // Reconcile room state so an ended room closes cleanly instead of showing Reconnecting.
+        fetch(`/api/rooms/${encodeURIComponent(slug)}`)
+          .then((r) => r.json())
+          .then((data: { ok: boolean; room?: PublicRoomDto; events?: BoatEvent[] }) => {
+            if (!active || !data.ok || !data.room) return;
+            setRoom((prev) => ({
+              ...data.room!,
+              myVoteSuggestionId: data.room!.myVoteSuggestionId ?? prev?.myVoteSuggestionId ?? null,
+            }));
+            if (data.room.status === "ended") {
+              source.close();
+            }
+          })
+          .catch(() => {});
+      };
+
+      const handleMessage = (ev: MessageEvent) => {
+        try {
+          const msg = JSON.parse(ev.data) as BackseatStreamMessage;
+          if (msg.type === "room_snapshot") {
+            setRoom((prev) => ({
+              ...msg.room,
+              myVoteSuggestionId: msg.room.myVoteSuggestionId ?? prev?.myVoteSuggestionId ?? null,
+            }));
+            setEvents(msg.events);
+            if (msg.room.status === "ended") {
+              setConnected(false);
+              source.close();
+            }
+          } else if (msg.type === "room_updated") {
+            setRoom((prev) => ({
+              ...msg.room,
+              myVoteSuggestionId:
+                prev && prev.activeRound?.id === msg.room.activeRound?.id
+                  ? prev.myVoteSuggestionId
+                  : null,
+            }));
+            if (msg.room.status === "ended") {
+              setConnected(false);
+              source.close();
+            }
+          } else if (msg.type === "agent_event") {
+            setEvents((prev) => {
+              const idx = prev.findIndex((e) => e.id === msg.event.id);
+              if (idx >= 0) {
+                const copy = [...prev];
+                copy[idx] = msg.event;
+                return copy;
+              }
+              return [...prev, msg.event].slice(-200);
+            });
+          } else if (msg.type === "spectator_count") {
+            setRoom((prev) => (prev ? { ...prev, spectatorCount: msg.count } : prev));
+          }
+        } catch {
+          // Ignore malformed frame
+        }
+      };
+
+      source.addEventListener("room_snapshot", handleMessage);
+      source.addEventListener("room_updated", handleMessage);
+      source.addEventListener("agent_event", handleMessage);
+      source.addEventListener("spectator_count", handleMessage);
+    };
+
     fetch(`/api/rooms/${encodeURIComponent(slug)}`)
       .then((r) => r.json())
       .then((data: { ok: boolean; room?: PublicRoomDto; events?: BoatEvent[]; code?: string }) => {
@@ -72,60 +146,17 @@ export function SpectatorView({
         }
         setRoom(data.room);
         setEvents(data.events ?? []);
+        if (data.room.status !== "ended") {
+          connectStream();
+        }
       })
       .catch(() => {
         if (active) setError("Could not connect to Backseat server.");
       });
 
-    const es = new EventSource(`/api/rooms/${encodeURIComponent(slug)}/stream`);
-    es.onopen = () => setConnected(true);
-    es.onerror = () => setConnected(false);
-
-    const handleMessage = (ev: MessageEvent) => {
-      try {
-        const msg = JSON.parse(ev.data) as BackseatStreamMessage;
-        if (msg.type === "room_snapshot") {
-          setRoom((prev) => ({
-            ...msg.room,
-            myVoteSuggestionId: msg.room.myVoteSuggestionId ?? prev?.myVoteSuggestionId ?? null,
-          }));
-          setEvents(msg.events);
-          if (msg.room.status === "ended") es.close();
-        } else if (msg.type === "room_updated") {
-          setRoom((prev) => ({
-            ...msg.room,
-            myVoteSuggestionId:
-              prev && prev.activeRound?.id === msg.room.activeRound?.id
-                ? prev.myVoteSuggestionId
-                : null,
-          }));
-          if (msg.room.status === "ended") es.close();
-        } else if (msg.type === "agent_event") {
-          setEvents((prev) => {
-            const idx = prev.findIndex((e) => e.id === msg.event.id);
-            if (idx >= 0) {
-              const copy = [...prev];
-              copy[idx] = msg.event;
-              return copy;
-            }
-            return [...prev, msg.event].slice(-200);
-          });
-        } else if (msg.type === "spectator_count") {
-          setRoom((prev) => (prev ? { ...prev, spectatorCount: msg.count } : prev));
-        }
-      } catch {
-        // Ignore malformed frame
-      }
-    };
-
-    es.addEventListener("room_snapshot", handleMessage);
-    es.addEventListener("room_updated", handleMessage);
-    es.addEventListener("agent_event", handleMessage);
-    es.addEventListener("spectator_count", handleMessage);
-
     return () => {
       active = false;
-      es.close();
+      es?.close();
     };
   }, [slug]);
 
@@ -237,13 +268,19 @@ export function SpectatorView({
             </span>
             <span
               className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 ${
-                connected
-                  ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
-                  : "border-rose-500/30 bg-rose-500/10 text-rose-300"
+                room.status === "ended"
+                  ? "border-slate-700 bg-slate-900 text-slate-400"
+                  : connected
+                    ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
+                    : "border-rose-500/30 bg-rose-500/10 text-rose-300"
               }`}
             >
-              <span className={`w-1.5 h-1.5 rounded-full ${connected ? "bg-emerald-400" : "bg-rose-400"}`} />
-              {connected ? "Live SSE" : "Reconnecting"}
+              <span
+                className={`w-1.5 h-1.5 rounded-full ${
+                  room.status === "ended" ? "bg-slate-500" : connected ? "bg-emerald-400" : "bg-rose-400"
+                }`}
+              />
+              {room.status === "ended" ? "Broadcast Ended" : connected ? "Live SSE" : "Reconnecting"}
             </span>
             {onGoHome && (
               <button

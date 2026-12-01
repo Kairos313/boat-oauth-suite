@@ -13,3 +13,5 @@ dist/
 .env.*.local
 .DS_Store
 coverage/
+demo-studio/
+demo-videos/
