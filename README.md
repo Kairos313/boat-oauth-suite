@@ -12,6 +12,31 @@ Three standalone **"Sign in with Boat"** (OAuth 2 + PKCE) web apps built in a si
 
 ---
 
+## Screenshots
+
+### 1. Backseat — *Twitch Plays Coding Agent* (`$0` extra spending scopes)
+Host Studio with crowd steer queue, kill switch, and `$0 Spend Mode` badge alongside the scrubbed public Spectator View:
+
+| Host Studio | Public Spectator View |
+| --- | --- |
+| ![Backseat Host Studio](docs/screenshots/backseat-host.png) | ![Backseat Spectator View](docs/screenshots/backseat-spectator.png) |
+
+### 2. Rewind — *Time-Travel Undo & Branching*
+Two-tier timeline (Auto scrub points vs. Forkable saved checkpoints), visual line diffs, and Cost-Guarded **Fork & Switch Harness**:
+
+| Timeline & Visual Diff | Fork & Switch Harness (Cost Guard) |
+| --- | --- |
+| ![Rewind Timeline and Diff](docs/screenshots/rewind-diff.png) | ![Rewind Fork Modal](docs/screenshots/rewind-fork.png) |
+
+### 3. Multiverse — *1 Prompt → 2–6 Parallel Harnesses*
+Race Claude Code, Codex, Kimi Code, Mistral Vibe, OpenCode, and Pi side-by-side on isolated forks (or `$0` parallel conversations), then crown a winner & reap all losers:
+
+| Live Side-by-Side Lanes | Run History & Concurrency Tracker |
+| --- | --- |
+| ![Multiverse Side-by-Side Lanes](docs/screenshots/multiverse-lanes.png) | ![Multiverse Arena Overview](docs/screenshots/multiverse-overview.png) |
+
+---
+
 ## Architecture
 
 - **`packages/boat-core`** — Shared TypeScript core (`Node 24` built-in `node:sqlite` + Hono):
