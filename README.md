@@ -111,7 +111,15 @@ pnpm test
 pnpm build
 node scripts/smoke-all.mjs
 
-# Run all 3 production servers via Docker Compose (ports 3001, 3002, 3003 + persistent SQLite volumes)
+# Production requires a 64-hex BOAT_TOKEN_ENC_KEY in .env:
+#   echo "BOAT_TOKEN_ENC_KEY=$(openssl rand -hex 32)" >> .env
+
+# Run single-port production servers locally (ports 3001, 3002, 3003)
+pnpm --filter @suite/backseat start
+pnpm --filter @suite/rewind start
+pnpm --filter @suite/multiverse start
+
+# Or run all 3 production servers via Docker Compose (persistent SQLite volumes)
 docker compose up --build
 
 # Or deploy individually to Fly.io (configs in deploy/fly.*.toml) or Render (deploy/render.yaml)

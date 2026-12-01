@@ -498,7 +498,28 @@ describe("apps/backseat integration", () => {
     expect(afterRoom.room.recentDispatches[0]!.promptText).toBe("Add dark mode toggle");
     expect(afterRoom.room.recentDispatches[0]!.ok).toBe(true);
 
-    // Host ends room -> new SSE connections get 410 room_ended
+    // Connect a live spectator SSE stream BEFORE ending the room -> must receive room_updated (ended) before stream closes!
+    const liveSseRes = await ctx.app.request(`http://localhost:3001/api/rooms/${room.slug}/stream`);
+    expect(liveSseRes.status).toBe(200);
+    const liveReader = liveSseRes.body!.getReader();
+    let liveSseBuf = "";
+    for (let i = 0; i < 4 && !liveSseBuf.includes("event: room_snapshot"); i++) {
+      const chunk = await liveReader.read();
+      if (chunk.done) break;
+      liveSseBuf += decoder.decode(chunk.value);
+    }
+    expect(liveSseBuf).toContain("event: room_snapshot");
+
+    // Continuously consume the SSE stream (as browser EventSource does) while host ends the room
+    const drainPromise = (async () => {
+      while (true) {
+        const chunk = await liveReader.read();
+        if (chunk.value) liveSseBuf += decoder.decode(chunk.value);
+        if (chunk.done) break;
+      }
+    })();
+
+    // Host ends room -> existing spectator stream receives ended room_updated and closes cleanly; new streams get 410
     const endRes = await ctx.app.request(
       `http://localhost:3001/api/host/rooms/${room.slug}/control`,
       {
@@ -512,6 +533,10 @@ describe("apps/backseat integration", () => {
       }
     );
     expect(endRes.status).toBe(200);
+
+    await drainPromise;
+    expect(liveSseBuf).toContain("event: room_updated");
+    expect(liveSseBuf).toContain('"status":"ended"');
 
     const endedStreamRes = await ctx.app.request(
       `http://localhost:3001/api/rooms/${room.slug}/stream`

@@ -129,56 +129,66 @@ export function HostStudio({
     void refreshInitial();
   }, [session.activeOrgId]);
 
-  // Subscribe to SSE for active host room
+  // Subscribe to SSE for active host room (skip SSE when room has already ended)
   useEffect(() => {
     if (!activeSlug) {
       setEvents([]);
       return;
     }
     let mounted = true;
+    let es: EventSource | null = null;
+
+    const connectStream = () => {
+      if (!mounted || es) return;
+      const source = new EventSource(`/api/rooms/${encodeURIComponent(activeSlug)}/stream`);
+      es = source;
+      const onMsg = (ev: MessageEvent) => {
+        try {
+          const msg = JSON.parse(ev.data) as BackseatStreamMessage;
+          if (msg.type === "room_snapshot") {
+            setActiveRoom((prev) => (prev ? { ...prev, ...msg.room } : prev));
+            setEvents(msg.events);
+            if (msg.room.status === "ended") source.close();
+          } else if (msg.type === "room_updated") {
+            setActiveRoom((prev) => (prev ? { ...prev, ...msg.room } : prev));
+            if (msg.room.status === "ended") source.close();
+          } else if (msg.type === "agent_event") {
+            setEvents((prev) => {
+              const idx = prev.findIndex((e) => e.id === msg.event.id);
+              if (idx >= 0) {
+                const copy = [...prev];
+                copy[idx] = msg.event;
+                return copy;
+              }
+              return [...prev, msg.event].slice(-200);
+            });
+          } else if (msg.type === "spectator_count") {
+            setActiveRoom((prev) => (prev ? { ...prev, spectatorCount: msg.count } : prev));
+          }
+        } catch {
+          // Ignore malformed SSE
+        }
+      };
+      source.addEventListener("room_snapshot", onMsg);
+      source.addEventListener("room_updated", onMsg);
+      source.addEventListener("agent_event", onMsg);
+      source.addEventListener("spectator_count", onMsg);
+    };
+
     fetch(`/api/host/rooms/${encodeURIComponent(activeSlug)}`)
       .then((r) => r.json())
       .then((d: { ok: boolean; room?: HostRoomDto }) => {
-        if (mounted && d.ok && d.room) setActiveRoom(d.room);
+        if (!mounted || !d.ok || !d.room) return;
+        setActiveRoom(d.room);
+        if (d.room.status !== "ended") {
+          connectStream();
+        }
       })
       .catch(() => {});
 
-    const es = new EventSource(`/api/rooms/${encodeURIComponent(activeSlug)}/stream`);
-    const onMsg = (ev: MessageEvent) => {
-      try {
-        const msg = JSON.parse(ev.data) as BackseatStreamMessage;
-        if (msg.type === "room_snapshot") {
-          setActiveRoom((prev) => (prev ? { ...prev, ...msg.room } : prev));
-          setEvents(msg.events);
-          if (msg.room.status === "ended") es.close();
-        } else if (msg.type === "room_updated") {
-          setActiveRoom((prev) => (prev ? { ...prev, ...msg.room } : prev));
-          if (msg.room.status === "ended") es.close();
-        } else if (msg.type === "agent_event") {
-          setEvents((prev) => {
-            const idx = prev.findIndex((e) => e.id === msg.event.id);
-            if (idx >= 0) {
-              const copy = [...prev];
-              copy[idx] = msg.event;
-              return copy;
-            }
-            return [...prev, msg.event].slice(-200);
-          });
-        } else if (msg.type === "spectator_count") {
-          setActiveRoom((prev) => (prev ? { ...prev, spectatorCount: msg.count } : prev));
-        }
-      } catch {
-        // Ignore malformed SSE
-      }
-    };
-    es.addEventListener("room_snapshot", onMsg);
-    es.addEventListener("room_updated", onMsg);
-    es.addEventListener("agent_event", onMsg);
-    es.addEventListener("spectator_count", onMsg);
-
     return () => {
       mounted = false;
-      es.close();
+      es?.close();
     };
   }, [activeSlug]);
 

@@ -29,12 +29,14 @@ if (isProd) {
   ctx.app.all("/api/*", (c) => c.json({ ok: false, code: "not_found", message: "Unknown API route" }, 404));
   ctx.app.all("/auth/*", (c) => c.json({ ok: false, code: "not_found", message: "Unknown auth route" }, 404));
 
-  if (fs.existsSync(distDir)) {
+  if (fs.existsSync(indexPath)) {
     ctx.app.use("/*", serveStatic({ root }));
     ctx.app.get("*", (c) => {
       c.header("Cache-Control", "no-cache");
       return c.html(fs.readFileSync(indexPath, "utf8"));
     });
+  } else {
+    console.warn(`[Backseat] ${indexPath} not found — run "pnpm --filter @suite/backseat build" first.`);
   }
 }
 
