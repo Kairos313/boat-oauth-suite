@@ -266,7 +266,7 @@ const Badges: React.FC = () => {
       >
         <Shield size={92} color={C.sky} strokeWidth={2.4} />
         <span>
-          <span style={{ color: C.sky, fontVariantNumeric: "tabular-nums" }}>{countTo(f, 1, 5, BADGE_2 + 2, BADGE_2 + 16)}</span> LEAST-PRIVILEGE SCOPES
+          <span style={{ color: C.sky, fontVariantNumeric: "tabular-nums" }}>5</span> LEAST-PRIVILEGE SCOPES
         </span>
       </div>
       <div style={{ display: "flex", gap: 16 }}>

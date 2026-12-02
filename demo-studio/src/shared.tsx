@@ -151,16 +151,29 @@ export const HostStudioPage: React.FC<{
   );
 };
 
-/** Finale lockup shared by all five films. */
+/** Finale lockup shared across Backseat, Rewind, and Multiverse films. */
 export const EndLockup: React.FC<{
   at: { lockup: number; tagline: number; pills: number; url: number; boat: number };
   vertical?: boolean;
   k?: number;
   pills?: boolean;
   boatButton?: boolean;
-}> = ({ at, vertical = false, k = 1, pills = true, boatButton = false }) => {
+  brand?: string;
+  brandColor?: string;
+  taglineWords?: string[];
+}> = ({
+  at,
+  vertical = false,
+  k = 1,
+  pills = true,
+  boatButton = false,
+  brand = "Backseat",
+  brandColor = C.amber,
+  taglineWords = ["Twitch", "Plays", "Coding", "Agent"],
+}) => {
   const f = useCurrentFrame();
   const dot = pulse(f, at.lockup, 4, 26);
+  const wordSize = (vertical ? 132 : 156) * k;
   return (
     <div
       style={{
@@ -178,11 +191,38 @@ export const EndLockup: React.FC<{
           position: "absolute",
           inset: 0,
           opacity: ramp(f, at.lockup - 6, 30),
-          background: `radial-gradient(${vertical ? 900 : 1100}px ${vertical ? 900 : 620}px at 50% 46%, ${al(C.amber, 0.16)}, transparent 70%)`,
+          background: `radial-gradient(${vertical ? 900 : 1100}px ${vertical ? 900 : 620}px at 50% 46%, ${al(brandColor, 0.17)}, transparent 70%)`,
         }}
       />
       <div style={{ ...enter(f, at.lockup, { y: 16, s: 0.94 }), position: "relative" }}>
-        <Wordmark size={(vertical ? 132 : 156) * k} dotPulse={dot} />
+        {brand === "Backseat" ? (
+          <Wordmark size={wordSize} dotPulse={dot} />
+        ) : (
+          <span
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: wordSize * 0.24,
+              fontSize: wordSize,
+              fontWeight: 900,
+              letterSpacing: "-0.04em",
+              color: C.white,
+              lineHeight: 1,
+            }}
+          >
+            <span
+              style={{
+                width: wordSize * 0.24,
+                height: wordSize * 0.24,
+                borderRadius: 999,
+                background: brandColor,
+                boxShadow: `0 0 ${wordSize * (0.28 + 0.35 * dot)}px ${al(brandColor, 0.85)}`,
+                transform: `scale(${1 + 0.2 * dot})`,
+              }}
+            />
+            {brand}
+          </span>
+        )}
       </div>
       <div style={{ position: "relative" }}>
         <MaskedLine
@@ -191,7 +231,7 @@ export const EndLockup: React.FC<{
           weight={600}
           color={C.s200}
           tracking={-0.02}
-          words={["Twitch", "Plays", "Coding", "Agent"]}
+          words={taglineWords}
         />
       </div>
       {pills ? (

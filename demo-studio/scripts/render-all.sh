@@ -21,6 +21,8 @@ FILMS=(
   "ChaosKillSwitch:03-backseat-chaos-vs-killswitch"
   "ArchitectureTeardown:04-backseat-architecture-teardown"
   "VerticalReel:05-backseat-vertical-reel"
+  "RewindHook:06-rewind-x-autoplay-hook"
+  "MultiverseHook:07-multiverse-x-autoplay-hook"
 )
 
 mkdir -p out/silent out/audio "$OUT_FINAL"

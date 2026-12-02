@@ -529,10 +529,11 @@ const score = ({ beats, sfx }) => {
   const L = new Float32Array(dry.n);
   const R = new Float32Array(dry.n);
   const fadeN = Math.round(SR * 0.35);
+  const socialGain = dB(6);
   let peak = 0;
   for (let i = 0; i < dry.n; i++) {
-    let l = p.l[i] * PAD_GAIN + dry.L[i] + wetL[i] * 0.55;
-    let r = p.r[i] * PAD_GAIN + dry.R[i] + wetR[i] * 0.55;
+    let l = (p.l[i] * PAD_GAIN + dry.L[i] + wetL[i] * 0.55) * socialGain;
+    let r = (p.r[i] * PAD_GAIN + dry.R[i] + wetR[i] * 0.55) * socialGain;
     l = Math.tanh(l * 1.15) / 1.15;
     r = Math.tanh(r * 1.15) / 1.15;
     const edge = Math.min(1, i / (SR * 0.02), (dry.n - 1 - i) / fadeN);
@@ -540,8 +541,8 @@ const score = ({ beats, sfx }) => {
     R[i] = r * edge;
     peak = Math.max(peak, Math.abs(L[i]), Math.abs(R[i]));
   }
-  // Never louder than −3 dBFS; never normalise *up* — the mix stays subtle.
-  const ceiling = dB(-3);
+  // Social-feed ready ceiling at −1.5 dBFS without clipping.
+  const ceiling = dB(-1.5);
   if (peak > ceiling) {
     const k = ceiling / peak;
     for (let i = 0; i < dry.n; i++) {

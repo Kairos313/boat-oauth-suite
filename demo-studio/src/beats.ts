@@ -447,10 +447,142 @@ export const V5_SFX = {
   ],
 };
 
+// ── 06 · Rewind X muted-autoplay hook · 15s · 1920×1080 ─────────────────────
+export const V6 = {
+  id: "RewindHook",
+  file: "06-rewind-x-autoplay-hook",
+  width: 1920,
+  height: 1080,
+  duration: 450,
+
+  TITLE_HIT: 0,
+  TITLE_UNDERLINE: 6,
+  TITLE_DOCK: 34,
+  STAGE_IN: 40,
+  FAIL_PULSE: 62,
+  SCRUB_CLICK: 112,
+  DIFF_GREEN: 122,
+  FORK_CLICK: 196,
+  FORK_ARC_START: 202,
+  FORK_ARC_LAND: 222,
+  BRANCH_LIVE: 236,
+  HARNESS_SWITCH: 256,
+  BADGES_IN: 318,
+  BADGE_1: 326,
+  BADGE_2: 340,
+  SCOPE_FIRST: 350,
+  SCOPE_STAGGER: 4,
+  END_IN: 390,
+  END_LOCKUP: 398,
+  END_URL: 414,
+};
+
+export const V6_SFX = {
+  root: 110, // A2
+  cues: [
+    { f: V6.TITLE_HIT, type: "chord", gain: 0.9, bright: 1 },
+    { f: V6.TITLE_UNDERLINE, type: "whoosh", gain: 0.6 },
+    { f: V6.TITLE_DOCK - 2, type: "whoosh" },
+    { f: V6.FAIL_PULSE, type: "alarm", tension: 0.55, gain: 0.65 },
+    { f: V6.SCRUB_CLICK - 12, type: "whoosh", gain: 0.45 },
+    { f: V6.SCRUB_CLICK, type: "click", heavy: 1 },
+    { f: V6.DIFF_GREEN, type: "chime", step: 5, gain: 0.75 },
+    { f: V6.DIFF_GREEN + 10, type: "chime", step: 7, gain: 0.55 },
+    { f: V6.FORK_CLICK - 14, type: "riser", to: V6.FORK_CLICK, gain: 0.7 },
+    { f: V6.FORK_CLICK, type: "click", heavy: 1, gain: 1.1 },
+    { f: V6.FORK_ARC_START, to: V6.FORK_ARC_LAND, type: "zap", gain: 1.05 },
+    { f: V6.FORK_ARC_LAND, type: "chord", gain: 1.05, bright: 1 },
+    { f: V6.BRANCH_LIVE, type: "blip", step: 4, gain: 0.75 },
+    { f: V6.HARNESS_SWITCH, type: "chime", step: 9, gain: 0.8 },
+    { f: V6.BADGES_IN - 4, type: "whoosh" },
+    { f: V6.BADGE_1, type: "click", heavy: 1 },
+    { f: V6.BADGE_2, type: "click", heavy: 1 },
+    ...[0, 1, 2, 3, 4].map((i) => ({
+      f: V6.SCOPE_FIRST + i * V6.SCOPE_STAGGER,
+      type: "chime",
+      step: i * 2,
+      gain: 0.45,
+    })),
+    { f: V6.END_IN - 5, type: "whoosh", gain: 1.1 },
+    { f: V6.END_LOCKUP, type: "chord", gain: 1.15, big: 1 },
+    { f: V6.END_URL, type: "chime", step: 7, gain: 0.5 },
+  ],
+};
+
+// ── 07 · Multiverse X muted-autoplay hook · 15s · 1920×1080 ─────────────────
+export const V7 = {
+  id: "MultiverseHook",
+  file: "07-multiverse-x-autoplay-hook",
+  width: 1920,
+  height: 1080,
+  duration: 450,
+
+  TITLE_HIT: 0,
+  TITLE_UNDERLINE: 6,
+  TITLE_DOCK: 34,
+  STAGE_IN: 40,
+  RACE_START: 54,
+  TOOLS_1: 86,
+  TOOLS_2: 118,
+  KIMI_DONE: 152,
+  CLAUDE_DONE: 174,
+  CODEX_DONE: 184,
+  CROWN_CLICK: 222,
+  REAP_ARC_START: 226,
+  REAP_ARC_LAND: 244,
+  WINNER_HALO: 252,
+  BADGES_IN: 318,
+  BADGE_1: 326,
+  BADGE_2: 340,
+  HARNESS_FIRST: 348,
+  HARNESS_STAGGER: 4,
+  END_IN: 390,
+  END_LOCKUP: 398,
+  END_URL: 414,
+};
+
+const V7_TICKS = [64, 78, 92, 106, 120, 134, 146];
+
+export const V7_SFX = {
+  root: 123.47, // B2
+  cues: [
+    { f: V7.TITLE_HIT, type: "chord", gain: 0.9, bright: 1 },
+    { f: V7.TITLE_UNDERLINE, type: "whoosh", gain: 0.6 },
+    { f: V7.TITLE_DOCK - 2, type: "whoosh" },
+    { f: V7.RACE_START, type: "blip", step: 0, gain: 0.65 },
+    ...V7_TICKS.map((f, i) => ({ f, type: "tick", tension: 0.2 + i * 0.1, gain: 0.45 })),
+    { f: V7.TOOLS_1, type: "chime", step: 2, gain: 0.45 },
+    { f: V7.TOOLS_2, type: "chime", step: 4, gain: 0.5 },
+    { f: V7.KIMI_DONE, type: "chime", step: 9, gain: 0.9 },
+    { f: V7.CLAUDE_DONE, type: "chime", step: 6, gain: 0.65 },
+    { f: V7.CODEX_DONE, type: "chime", step: 5, gain: 0.6 },
+    { f: V7.CODEX_DONE + 10, to: V7.CROWN_CLICK, type: "riser", gain: 0.75 },
+    { f: V7.CROWN_CLICK, type: "click", heavy: 1, gain: 1.2 },
+    { f: V7.CROWN_CLICK, type: "thud", gain: 0.85 },
+    { f: V7.REAP_ARC_START, to: V7.REAP_ARC_LAND, type: "zap", gain: 1.15 },
+    { f: V7.REAP_ARC_LAND, type: "chord", gain: 1.1, bright: 1 },
+    { f: V7.WINNER_HALO, type: "chime", step: 11, gain: 0.75 },
+    { f: V7.BADGES_IN - 4, type: "whoosh" },
+    { f: V7.BADGE_1, type: "click", heavy: 1 },
+    { f: V7.BADGE_2, type: "click", heavy: 1 },
+    ...[0, 1, 2, 3, 4, 5].map((i) => ({
+      f: V7.HARNESS_FIRST + i * V7.HARNESS_STAGGER,
+      type: "chime",
+      step: i * 2,
+      gain: 0.42,
+    })),
+    { f: V7.END_IN - 5, type: "whoosh", gain: 1.1 },
+    { f: V7.END_LOCKUP, type: "chord", gain: 1.15, big: 1 },
+    { f: V7.END_URL, type: "chime", step: 7, gain: 0.5 },
+  ],
+};
+
 export const ALL = [
   { beats: V1, sfx: V1_SFX },
   { beats: V2, sfx: V2_SFX },
   { beats: V3, sfx: V3_SFX },
   { beats: V4, sfx: V4_SFX },
   { beats: V5, sfx: V5_SFX },
+  { beats: V6, sfx: V6_SFX },
+  { beats: V7, sfx: V7_SFX },
 ];
